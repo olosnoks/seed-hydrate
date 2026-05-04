@@ -27,6 +27,7 @@ PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or "1.5")
 PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or "3.5")
 
 _SEARCH_INPUT = "input#businessNameTextBox"
+_SEARCH_BUTTON = "input#businessNameSearchButton"
 _RESULTS_ROWS = "#businessSearchResultsDiv > table > tbody tr[role='row']"
 PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
 
@@ -50,20 +51,6 @@ def _check_blocked(page, prefix: str) -> bool:
         logger.warning("[%s] Akamai block detected at %s", prefix, page.url)
         return True
     return False
-
-
-def _submit_search(page, prefix: str):
-    """Set the search input value and fire the keypress Enter that Kendo listens for."""
-    page.evaluate("""
-        (prefix) => {
-            var el = document.querySelector('input#businessNameTextBox');
-            el.value = prefix;
-            el.dispatchEvent(new Event('input', {bubbles: true}));
-            el.dispatchEvent(new KeyboardEvent('keypress', {
-                key: 'Enter', keyCode: 13, bubbles: true
-            }));
-        }
-    """, prefix)
 
 
 def fetch_prefix(prefix: str) -> dict:
@@ -99,8 +86,11 @@ def fetch_prefix(prefix: str) -> dict:
             logger.error("[%s] search input not found", prefix)
             return {"prefix": prefix, "status": "no_input", "rows": []}
 
-        logger.info("[%s] submitting search", prefix)
-        _submit_search(page, prefix)
+        logger.info("[%s] filling input and clicking search button", prefix)
+        page.locator(_SEARCH_INPUT).click()
+        page.locator(_SEARCH_INPUT).fill(prefix)
+        time.sleep(random.uniform(0.3, 0.7))
+        page.locator(_SEARCH_BUTTON).click()
 
         # Wait for AJAX to complete then look for rows
         page.wait_for_load_state("networkidle", timeout=20000)
