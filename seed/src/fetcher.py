@@ -30,6 +30,16 @@ _SEARCH_INPUT = "input#businessNameTextBox"
 _RESULTS_ROWS = "#businessSearchResultsDiv tbody tr[role='row']"
 PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
 
+# JS: wait until the Kendo grid widget is bound to the results div
+_KENDO_READY = """
+    () => {
+        try {
+            return typeof jQuery !== 'undefined' &&
+                   jQuery('#businessSearchResultsDiv').data('kendoGrid') !== undefined;
+        } catch(e) { return false; }
+    }
+"""
+
 
 def _is_fresh_profile(profile_dir: str) -> bool:
     return not os.path.exists(profile_dir) or not os.listdir(profile_dir)
@@ -93,16 +103,17 @@ def fetch_prefix(prefix: str) -> dict:
         if _check_blocked(page, prefix):
             return {"prefix": prefix, "status": "blocked", "rows": []}
 
+        # Wait for Kendo grid widget to be fully bound
+        logger.info("[%s] waiting for Kendo grid widget", prefix)
         try:
-            page.wait_for_selector(_SEARCH_INPUT, timeout=15000)
+            page.wait_for_function(_KENDO_READY, timeout=20000)
         except Exception:
-            logger.error("[%s] search input not found", prefix)
-            return {"prefix": prefix, "status": "no_input", "rows": []}
+            logger.warning("[%s] Kendo grid not detected, proceeding anyway", prefix)
 
         logger.info("[%s] submitting search", prefix)
         _submit_search(page, prefix)
 
-        # Wait for Kendo to fire its AJAX request and settle
+        # Wait for Kendo AJAX to complete
         page.wait_for_load_state("networkidle", timeout=20000)
 
         try:
