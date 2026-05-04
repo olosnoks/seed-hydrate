@@ -27,18 +27,8 @@ PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or "1.5")
 PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or "3.5")
 
 _SEARCH_INPUT = "input#businessNameTextBox"
-_SEARCH_BUTTON = "input#businessNameSearchButton"
 _RESULTS_ROWS = "#businessSearchResultsDiv > table > tbody tr[role='row']"
 PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
-
-_SUBMIT_JS = """
-    var el = document.querySelector('input#businessNameTextBox');
-    el.value = arguments[0];
-    el.dispatchEvent(new Event('input', {bubbles: true}));
-    el.dispatchEvent(new KeyboardEvent('keypress', {
-        key: 'Enter', keyCode: 13, bubbles: true
-    }));
-"""
 
 
 def _is_fresh_profile(profile_dir: str) -> bool:
@@ -63,8 +53,19 @@ def _check_blocked(page, prefix: str) -> bool:
 
 
 def _submit_search(page, prefix: str):
-    """Run submit JS in the main world so jQuery/Kendo event listeners are reachable."""
-    page.main_frame.evaluate("(prefix) => { " + _SUBMIT_JS.replace('arguments[0]', 'prefix') + " }", prefix)
+    """Inject prefix and fire keypress Enter in the main world where jQuery listeners live."""
+    page.main_frame.evaluate(
+        """
+        prefix => {
+            var el = document.querySelector('input#businessNameTextBox');
+            el.value = prefix;
+            el.dispatchEvent(new KeyboardEvent('keypress', {
+                key: 'Enter', keyCode: 13, bubbles: true
+            }));
+        }
+        """,
+        prefix,
+    )
 
 
 def fetch_prefix(prefix: str) -> dict:
@@ -103,11 +104,11 @@ def fetch_prefix(prefix: str) -> dict:
         logger.info("[%s] submitting search", prefix)
         _submit_search(page, prefix)
 
-        # Wait for AJAX to complete then look for rows
-        page.wait_for_load_state("networkidle", timeout=20000)
+        # Results render client-side — just wait a moment then check for rows
+        time.sleep(3)
 
         try:
-            page.wait_for_selector(_RESULTS_ROWS, timeout=10000)
+            page.wait_for_selector(_RESULTS_ROWS, timeout=15000)
         except Exception:
             logger.warning("[%s] no result rows appeared — 0 results", prefix)
             return {"prefix": prefix, "status": "ok", "rows": [], "total": 0}
