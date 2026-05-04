@@ -21,6 +21,10 @@ SESSION_DIR = os.getenv("SESSION_DIR", "/app/sessions")
 
 WARMUP_DWELL_MIN = float(os.getenv("WARMUP_DWELL_MIN") or "4.0")
 WARMUP_DWELL_MAX = float(os.getenv("WARMUP_DWELL_MAX") or "9.0")
+# How long to dwell on the search page BEFORE clicking — lets Akamai JS run
+# and set ak_bmsc / bm_sz cookies that are required for the XHR POST.
+AKAMAI_DWELL_MIN = float(os.getenv("AKAMAI_DWELL_MIN") or "6.0")
+AKAMAI_DWELL_MAX = float(os.getenv("AKAMAI_DWELL_MAX") or "12.0")
 PRE_FETCH_DELAY_MIN = float(os.getenv("PRE_FETCH_DELAY_MIN") or "2.0")
 PRE_FETCH_DELAY_MAX = float(os.getenv("PRE_FETCH_DELAY_MAX") or "5.0")
 PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or "1.5")
@@ -44,12 +48,20 @@ def _is_fresh_profile(profile_dir: str) -> bool:
     return not any(p.iterdir())
 
 
-def _human_dwell(page, label: str):
-    dwell = random.uniform(WARMUP_DWELL_MIN, WARMUP_DWELL_MAX)
+def _human_dwell(page, label: str, lo: float = None, hi: float = None):
+    lo = lo if lo is not None else WARMUP_DWELL_MIN
+    hi = hi if hi is not None else WARMUP_DWELL_MAX
+    dwell = random.uniform(lo, hi)
     logger.info("[%s] dwelling %.1fs", label, dwell)
-    page.mouse.move(random.randint(100, 800), random.randint(100, 400))
+    try:
+        page.mouse.move(random.randint(100, 800), random.randint(100, 400))
+    except Exception:
+        pass
     time.sleep(dwell / 2)
-    page.evaluate("window.scrollBy(0, " + str(random.randint(100, 300)) + ")")
+    try:
+        page.evaluate("window.scrollBy(0, " + str(random.randint(100, 300)) + ")")
+    except Exception:
+        pass
     time.sleep(dwell / 2)
 
 
@@ -84,6 +96,15 @@ def _log_page_state(page, prefix: str, label: str) -> None:
     )
 
 
+def _log_akamai_cookies(page, label: str) -> None:
+    try:
+        cookies = page.context.cookies()
+        ak_cookies = {c["name"]: c["value"][:40] for c in cookies if c["name"] in ("ak_bmsc", "bm_sz", "bm_sv")}
+        logger.info("[AKAMAI] %s cookies: %s", label, ak_cookies)
+    except Exception as exc:
+        logger.warning("[AKAMAI] could not read cookies: %r", exc)
+
+
 def _wait_for_results(page, timeout_ms: int = RESULT_WAIT_TIMEOUT_MS) -> None:
     deadline = time.monotonic() + timeout_ms / 1000
     while time.monotonic() < deadline:
@@ -112,11 +133,7 @@ def _wait_for_results(page, timeout_ms: int = RESULT_WAIT_TIMEOUT_MS) -> None:
 
 
 def _click_search(page, prefix: str) -> None:
-    # Wait for the search input to exist AND for the page JS to have bound it
     page.wait_for_selector(_SEARCH_INPUT, state="visible", timeout=15000)
-
-    # Extra wait to ensure Kendo/jQuery binding is complete after networkidle
-    time.sleep(random.uniform(0.5, 1.0))
 
     textbox = page.locator(_SEARCH_INPUT)
     textbox.click()
@@ -176,11 +193,12 @@ def fetch_prefix(prefix: str) -> dict:
         user_data_dir=PROFILE_DIR,
         geoip=True,
     ) as browser:
+        # --- warmup on fresh profile only ---
         if fresh:
             warmup_page = browser.new_page()
-            logger.info("[%s] fresh profile — warming up", prefix)
+            logger.info("[%s] fresh profile — warming up at %s", prefix, WARMUP_URL)
             warmup_page.goto(WARMUP_URL, wait_until="domcontentloaded", timeout=20000)
-            _human_dwell(warmup_page, prefix)
+            _human_dwell(warmup_page, "warmup")
             warmup_page.close()
 
         page = browser.new_page()
@@ -192,7 +210,7 @@ def fetch_prefix(prefix: str) -> dict:
             status = resp.status
             if status >= 400 or "Search" in url or "business" in url.lower():
                 try:
-                    body = resp.body()[:500].decode("utf-8", errors="replace")
+                    body = resp.body()[:300].decode("utf-8", errors="replace")
                 except Exception:
                     body = ""
                 logger.info("[NET] %s %s body=%r", status, url, body)
@@ -200,11 +218,16 @@ def fetch_prefix(prefix: str) -> dict:
         page.on("response", _on_response)
 
         logger.info("[%s] navigating to search page", prefix)
-        # networkidle ensures Kendo grid and jQuery search binding are fully initialized
-        page.goto(TARGET_URL, wait_until="networkidle", timeout=30000)
+        page.goto(TARGET_URL, wait_until="networkidle", timeout=45000)
 
         if _check_blocked(page, prefix):
             return {"prefix": prefix, "status": "blocked", "rows": []}
+
+        # Always dwell here — Akamai's JS needs time to evaluate the browser
+        # and issue valid ak_bmsc / bm_sz cookies before we POST to CorpServices.asmx
+        _log_akamai_cookies(page, "before-dwell")
+        _human_dwell(page, "akamai-settle", lo=AKAMAI_DWELL_MIN, hi=AKAMAI_DWELL_MAX)
+        _log_akamai_cookies(page, "after-dwell")
 
         _click_search(page, prefix)
         _log_page_state(page, prefix, "after click")
