@@ -89,83 +89,77 @@ def fetch_prefix(prefix: str, session: dict) -> FetchResult:
     fresh = _profile_is_fresh(profile_dir)
 
     for attempt in range(1, MAX_RETRIES + 1):
-        browser = None
         page = None
         try:
             time.sleep(random.uniform(PRE_FETCH_DELAY_MIN, PRE_FETCH_DELAY_MAX))
-            browser = Camoufox(
+
+            # Camoufox is used as a context manager — it yields a BrowserContext directly.
+            # Calling new_page() on the context (not the Camoufox object) is correct.
+            with Camoufox(
                 headless=HEADLESS,
                 persistent_context=True,
                 user_data_dir=profile_dir,
                 geoip=True,
-            )
-            page = browser.new_page()
-            page.add_init_script(path=os.path.join(os.path.dirname(__file__), "preload.js"))
+            ) as context:
+                page = context.new_page()
+                page.add_init_script(path=os.path.join(os.path.dirname(__file__), "preload.js"))
 
-            if fresh:
-                _warmup(page)
+                if fresh:
+                    _warmup(page)
 
-            page.goto(TARGET_URL, wait_until="domcontentloaded")
-            blocked, reason = is_block_page(page)
-            if blocked and not ALLOW_BLOCK_PAGES:
+                page.goto(TARGET_URL, wait_until="domcontentloaded")
+                blocked, reason = is_block_page(page)
+                if blocked and not ALLOW_BLOCK_PAGES:
+                    url, title, body = capture_page_details(page)
+                    db.log_session_run(session["id"], prefix, "blocked", url, title, reason, body)
+                    db.mark_session_blocked(session["id"], reason, COOLDOWN_MINUTES)
+                    return FetchResult(status="blocked", message=reason)
+
+                page.locator(_SEARCH_INPUT).fill(prefix)
+                page.locator(_SEARCH_INPUT).press("Enter")
+
+                if not wait_for_result_count(page, RESULT_WAIT_TIMEOUT_MS):
+                    raise RuntimeError("timed out waiting for results")
+
+                total_results = parser.parse_results_count(page)
+                if total_results > RESULT_LIMIT:
+                    url, title, body = capture_page_details(page)
+                    db.log_session_run(session["id"], prefix, "branch", url, title, f"branch at {total_results}", body)
+                    db.mark_session_success(session["id"])
+                    return FetchResult(status="ok", total_results=total_results, rows=[])
+
+                seen_ids = set()
+                rows = parser.extract_rows_from_current_page(page, prefix, seen_ids)
+                total_pages = parser.get_total_pages(page)
+                current_page = 1
+                while current_page < total_pages:
+                    next_link = parser.get_next_page_link(page, current_page)
+                    if not next_link:
+                        break
+                    time.sleep(random.uniform(INTER_PAGE_DELAY_MIN, INTER_PAGE_DELAY_MAX))
+                    next_link.click()
+                    page.wait_for_load_state("domcontentloaded")
+                    wait_for_result_count(page, RESULT_WAIT_TIMEOUT_MS)
+                    current_page += 1
+                    rows.extend(parser.extract_rows_from_current_page(page, prefix, seen_ids))
+
                 url, title, body = capture_page_details(page)
-                db.log_session_run(session["id"], prefix, "blocked", url, title, reason, body)
-                db.mark_session_blocked(session["id"], reason, COOLDOWN_MINUTES)
-                return FetchResult(status="blocked", message=reason)
-
-            page.locator(_SEARCH_INPUT).fill(prefix)
-            page.locator(_SEARCH_INPUT).press("Enter")
-
-            if not wait_for_result_count(page, RESULT_WAIT_TIMEOUT_MS):
-                raise RuntimeError("timed out waiting for results")
-
-            total_results = parser.parse_results_count(page)
-            if total_results > RESULT_LIMIT:
-                url, title, body = capture_page_details(page)
-                db.log_session_run(session["id"], prefix, "branch", url, title, f"branch at {total_results}", body)
+                db.log_session_run(session["id"], prefix, "ok", url, title, f"rows={len(rows)}", body)
                 db.mark_session_success(session["id"])
-                return FetchResult(status="ok", total_results=total_results, rows=[])
-
-            seen_ids = set()
-            rows = parser.extract_rows_from_current_page(page, prefix, seen_ids)
-            total_pages = parser.get_total_pages(page)
-            current_page = 1
-            while current_page < total_pages:
-                next_link = parser.get_next_page_link(page, current_page)
-                if not next_link:
-                    break
-                time.sleep(random.uniform(INTER_PAGE_DELAY_MIN, INTER_PAGE_DELAY_MAX))
-                next_link.click()
-                page.wait_for_load_state("domcontentloaded")
-                wait_for_result_count(page, RESULT_WAIT_TIMEOUT_MS)
-                current_page += 1
-                rows.extend(parser.extract_rows_from_current_page(page, prefix, seen_ids))
-
-            url, title, body = capture_page_details(page)
-            db.log_session_run(session["id"], prefix, "ok", url, title, f"rows={len(rows)}", body)
-            db.mark_session_success(session["id"])
-            return FetchResult(status="ok", total_results=total_results, rows=rows)
+                return FetchResult(status="ok", total_results=total_results, rows=rows)
 
         except Exception as exc:
             if attempt >= MAX_RETRIES:
                 if page:
-                    url, title, body = capture_page_details(page)
+                    try:
+                        url, title, body = capture_page_details(page)
+                    except Exception:
+                        url, title, body = TARGET_URL, "", ""
                 else:
                     url, title, body = TARGET_URL, "", ""
                 db.log_session_run(session["id"], prefix, "failed", url, title, str(exc), body)
                 db.mark_session_failure(session["id"], str(exc))
                 return FetchResult(status="failed", message=str(exc))
             time.sleep(BACKOFF_SECONDS * random.uniform(0.5, 1.5))
-        finally:
-            try:
-                if page:
-                    page.close()
-            except Exception:
-                pass
-            try:
-                if browser:
-                    browser.close()
-            except Exception:
-                pass
 
     return FetchResult(status="failed", message="exhausted retries")
