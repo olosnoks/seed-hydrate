@@ -20,7 +20,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # Mesa software GL -- required for WebGL in headless containers.
     # Without this Akamai's sensor script (ak_bmsc) fails to run and
     # never issues cookies, causing 403 on CorpServices.asmx POSTs.
-    libgl1-mesa-dri libgl1-mesa-glx libegl1-mesa \
+    # Package names in Debian trixie: libgl1-mesa-glx->libgl1, libegl1-mesa->libegl1
+    libgl1-mesa-dri libgl1 libegl1 \
     # Misc
     libdbus-glib-1-2 libpci3 \
     && rm -rf /var/lib/apt/lists/*
