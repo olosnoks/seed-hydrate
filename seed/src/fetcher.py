@@ -1,7 +1,9 @@
 import logging
 import os
 import random
+import re
 import time
+from pathlib import Path
 
 from camoufox.sync_api import Camoufox
 
@@ -21,13 +23,11 @@ SESSION_DIR = os.getenv("SESSION_DIR", "/app/sessions")
 
 WARMUP_DWELL_MIN = float(os.getenv("WARMUP_DWELL_MIN") or "4.0")
 WARMUP_DWELL_MAX = float(os.getenv("WARMUP_DWELL_MAX") or "9.0")
-AKAMAI_DWELL_MIN = float(os.getenv("AKAMAI_DWELL_MIN") or "6.0")
-AKAMAI_DWELL_MAX = float(os.getenv("AKAMAI_DWELL_MAX") or "12.0")
 PRE_FETCH_DELAY_MIN = float(os.getenv("PRE_FETCH_DELAY_MIN") or "2.0")
 PRE_FETCH_DELAY_MAX = float(os.getenv("PRE_FETCH_DELAY_MAX") or "5.0")
 PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or "1.5")
 PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or "3.5")
-RESULT_WAIT_TIMEOUT_MS = int(os.getenv("RESULT_WAIT_TIMEOUT_MS") or "30000")
+RESULT_WAIT_TIMEOUT_MS = int(os.getenv("RESULT_WAIT_TIMEOUT_MS") or "20000")
 
 _SEARCH_INPUT = "input#businessNameTextBox"
 _GRID_ROW     = "#businessSearchResultsDiv tr[role='row']:has(td[role='gridcell'])"
@@ -37,10 +37,22 @@ _NO_RESULTS_PHRASES = ("no record", "no results", "0 items", "no business")
 
 PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
 
+_PRELOAD_JS_PATH = Path(__file__).parent / "preload.js"
+_PRELOAD_JS: str | None = None
+
+
+def _get_preload_js() -> str | None:
+    global _PRELOAD_JS
+    if _PRELOAD_JS is None:
+        try:
+            _PRELOAD_JS = _PRELOAD_JS_PATH.read_text(encoding="utf-8")
+        except Exception as exc:
+            logger.warning("[PRELOAD] could not read %s: %r", _PRELOAD_JS_PATH, exc)
+    return _PRELOAD_JS
+
 
 def _is_fresh_profile(profile_dir: str) -> bool:
-    import pathlib
-    p = pathlib.Path(profile_dir)
+    p = Path(profile_dir)
     if not p.exists():
         return True
     return not any(p.iterdir())
@@ -64,9 +76,22 @@ def _human_dwell(page, label: str, lo: float = None, hi: float = None):
 
 
 def _check_blocked(page, prefix: str) -> bool:
-    html = page.content()
-    if "access denied" in html.lower() or "edgesuite.net" in html.lower():
+    try:
+        body = page.locator("body").inner_text()[:5000].lower()
+    except Exception:
+        body = ""
+    try:
+        title = page.title().strip().lower()
+    except Exception:
+        title = ""
+    if "access denied" in title or "access denied" in body:
         logger.warning("[%s] Akamai block detected at %s", prefix, page.url)
+        return True
+    if "pardon our interruption" in title or "pardon our interruption" in body:
+        logger.warning("[%s] Akamai interrupt detected at %s", prefix, page.url)
+        return True
+    if "errors.edgesuite.net" in body:
+        logger.warning("[%s] Akamai edgesuite detected at %s", prefix, page.url)
         return True
     return False
 
@@ -104,18 +129,25 @@ def _log_akamai_cookies(page, label: str) -> None:
 
 
 def _wait_for_results(page, timeout_ms: int = RESULT_WAIT_TIMEOUT_MS) -> None:
+    """Poll for 'Result(s) Count:' text -- same strategy as the working ETL."""
     deadline = time.monotonic() + timeout_ms / 1000
     while time.monotonic() < deadline:
         try:
-            if page.locator(_GRID_ROW).count() > 0:
-                logger.info("[WAIT] table rows detected")
-                return
+            body = page.locator("body").inner_text()
+            if "Result(s) Count:" in body:
+                tail = body.split("Result(s) Count:", 1)[1][:100]
+                if re.search(r"\d", tail):
+                    logger.info("[WAIT] result count populated: %r", tail[:40].strip())
+                    return
+                if "no record" in tail.lower():
+                    logger.info("[WAIT] no records text detected")
+                    return
         except Exception:
             pass
+        # also accept grid rows or no-results text as fallback
         try:
-            text = page.locator(_COUNT_LABEL).first.inner_text(timeout=300).strip()
-            if text and text != "0":
-                logger.info("[WAIT] count label: %s", text)
+            if page.locator(_GRID_ROW).count() > 0:
+                logger.info("[WAIT] grid rows detected")
                 return
         except Exception:
             pass
@@ -126,17 +158,18 @@ def _wait_for_results(page, timeout_ms: int = RESULT_WAIT_TIMEOUT_MS) -> None:
                 return
         except Exception:
             pass
-        time.sleep(0.3)
+        time.sleep(0.4)
     logger.warning("[WAIT] timed out after %sms", timeout_ms)
 
 
 def _click_search(page, prefix: str) -> None:
-    page.wait_for_selector(_SEARCH_INPUT, state="visible", timeout=15000)
-
     textbox = page.locator(_SEARCH_INPUT)
+    textbox.wait_for(timeout=15000)
+    time.sleep(random.uniform(0.25, 0.9))
     textbox.click()
     time.sleep(random.uniform(0.1, 0.3))
     textbox.fill("")
+    time.sleep(random.uniform(0.1, 0.3))
 
     for ch in prefix:
         textbox.type(ch, delay=random.randint(80, 180))
@@ -148,13 +181,14 @@ def _click_search(page, prefix: str) -> None:
     except Exception:
         logger.warning("[%s] could not click Starting With label", prefix)
 
-    time.sleep(random.uniform(0.3, 0.7))
+    time.sleep(random.uniform(0.4, 1.2))
 
     clicked = False
     for selector in ["input[value='Search']", "button:has-text('Search')", "text=Search"]:
         try:
             btn = page.locator(selector).first
             btn.wait_for(timeout=3000)
+            time.sleep(random.uniform(0.2, 0.6))
             btn.click(timeout=3000, delay=random.randint(50, 160))
             logger.info("[%s] clicked Search via %s", prefix, selector)
             clicked = True
@@ -166,15 +200,19 @@ def _click_search(page, prefix: str) -> None:
         try:
             textbox.press("Enter")
             logger.info("[%s] submitted via Enter", prefix)
+            clicked = True
         except Exception:
-            page.evaluate(
-                """() => {
-                    const el = [...document.querySelectorAll('input,button')]
-                        .find(x => (x.value || x.innerText || '').trim() === 'Search');
-                    if (el) el.click();
-                }"""
-            )
-            logger.info("[%s] submitted via JS click fallback", prefix)
+            pass
+
+    if not clicked:
+        page.evaluate(
+            """() => {
+                const el = [...document.querySelectorAll('input,button')]
+                    .find(x => (x.value || x.innerText || '').trim() === 'Search');
+                if (el) el.click();
+            }"""
+        )
+        logger.info("[%s] submitted via JS click fallback", prefix)
 
 
 def fetch_prefix(prefix: str) -> dict:
@@ -192,14 +230,28 @@ def fetch_prefix(prefix: str) -> dict:
         geoip=True,
         i_know_what_im_doing=True,
     ) as browser:
+        preload = _get_preload_js()
+
         if fresh:
             warmup_page = browser.new_page()
+            if preload:
+                try:
+                    warmup_page.add_init_script(preload)
+                except Exception as exc:
+                    logger.warning("[PRELOAD] warmup inject failed: %r", exc)
             logger.info("[%s] fresh profile \u2014 warming up at %s", prefix, WARMUP_URL)
             warmup_page.goto(WARMUP_URL, wait_until="domcontentloaded", timeout=20000)
             _human_dwell(warmup_page, "warmup")
             warmup_page.close()
 
         page = browser.new_page()
+
+        if preload:
+            try:
+                page.add_init_script(preload)
+                logger.info("[PRELOAD] injected preload.js")
+            except Exception as exc:
+                logger.warning("[PRELOAD] inject failed: %r", exc)
 
         page.on("console", lambda msg: logger.warning("[CONSOLE][%s] %s", msg.type, msg.text) if msg.type in ("error", "warning") else None)
 
@@ -216,14 +268,15 @@ def fetch_prefix(prefix: str) -> dict:
         page.on("response", _on_response)
 
         logger.info("[%s] navigating to search page", prefix)
-        page.goto(TARGET_URL, wait_until="networkidle", timeout=45000)
+        # domcontentloaded matches the working ETL -- networkidle is not needed
+        page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=30000)
 
         if _check_blocked(page, prefix):
             return {"prefix": prefix, "status": "blocked", "rows": []}
 
-        _log_akamai_cookies(page, "before-dwell")
-        _human_dwell(page, "akamai-settle", lo=AKAMAI_DWELL_MIN, hi=AKAMAI_DWELL_MAX)
-        _log_akamai_cookies(page, "after-dwell")
+        _log_akamai_cookies(page, "after-load")
+        time.sleep(random.uniform(1.5, 3.0))
+        _log_akamai_cookies(page, "after-pause")
 
         _click_search(page, prefix)
         _log_page_state(page, prefix, "after click")
