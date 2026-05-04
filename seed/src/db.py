@@ -6,12 +6,12 @@ from pathlib import Path
 from psycopg import connect
 from psycopg.rows import dict_row
 
-SESSION_DIR = Path(os.getenv("SESSION_DIR", "/app/sessions"))
+SESSION_DIR = Path(os.getenv("SESSION_DIR") or "/app/sessions")
 DATABASE_URL = os.getenv("DATABASE_URL")
-DB_HOST = os.getenv("DB_HOST", "postgres")
-DB_PORT = os.getenv("DB_PORT", "5432")
-DB_NAME = os.getenv("DB_NAME", "seed_hydrate")
-DB_USER = os.getenv("DB_USER", "postgres")
+DB_HOST = os.getenv("DB_HOST") or "postgres"
+DB_PORT = os.getenv("DB_PORT") or "5432"
+DB_NAME = os.getenv("DB_NAME") or "businesses"
+DB_USER = os.getenv("DB_USER") or "admin"
 DB_PASSWORD = os.getenv("DB_PASSWORD")
 
 

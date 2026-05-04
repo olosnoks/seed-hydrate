@@ -11,16 +11,17 @@ from . import db, parser
 TARGET_URL = os.getenv("TARGET_URL")
 WARMUP_URL = os.getenv("WARMUP_URL")
 HEADLESS = os.getenv("HEADLESS", "true").lower() == "true"
-RESULT_LIMIT = int(os.getenv("RESULT_LIMIT", "1999"))
-MAX_RETRIES = int(os.getenv("MAX_RETRIES", "3"))
-BACKOFF_SECONDS = int(os.getenv("BACKOFF_SECONDS", "20"))
-PRE_FETCH_DELAY_MIN = float(os.getenv("PRE_FETCH_DELAY_MIN", "5.0"))
-PRE_FETCH_DELAY_MAX = float(os.getenv("PRE_FETCH_DELAY_MAX", "15.0"))
-INTER_PAGE_DELAY_MIN = float(os.getenv("INTER_PAGE_DELAY_MIN", "2.0"))
-INTER_PAGE_DELAY_MAX = float(os.getenv("INTER_PAGE_DELAY_MAX", "5.0"))
-RESULT_WAIT_TIMEOUT_MS = int(os.getenv("RESULT_WAIT_TIMEOUT_MS", "30000"))
-WARMUP_DWELL_MIN = float(os.getenv("WARMUP_DWELL_MIN", "4.0"))
-WARMUP_DWELL_MAX = float(os.getenv("WARMUP_DWELL_MAX", "9.0"))
+RESULT_LIMIT = int(os.getenv("RESULT_LIMIT") or "1999")
+MAX_RETRIES = int(os.getenv("MAX_RETRIES") or "3")
+BACKOFF_SECONDS = int(os.getenv("BACKOFF_SECONDS") or "20")
+PRE_FETCH_DELAY_MIN = float(os.getenv("PRE_FETCH_DELAY_MIN") or "5.0")
+PRE_FETCH_DELAY_MAX = float(os.getenv("PRE_FETCH_DELAY_MAX") or "15.0")
+INTER_PAGE_DELAY_MIN = float(os.getenv("INTER_PAGE_DELAY_MIN") or "2.0")
+INTER_PAGE_DELAY_MAX = float(os.getenv("INTER_PAGE_DELAY_MAX") or "5.0")
+RESULT_WAIT_TIMEOUT_MS = int(os.getenv("RESULT_WAIT_TIMEOUT_MS") or "30000")
+WARMUP_DWELL_MIN = float(os.getenv("WARMUP_DWELL_MIN") or "4.0")
+WARMUP_DWELL_MAX = float(os.getenv("WARMUP_DWELL_MAX") or "9.0")
+COOLDOWN_MINUTES = int(os.getenv("COOLDOWN_MINUTES") or "15")
 ALLOW_BLOCK_PAGES = os.getenv("ALLOW_BLOCK_PAGES", "false").lower() == "true"
 
 _SEARCH_INPUT = "input#businessNameTextBox"
@@ -109,7 +110,7 @@ def fetch_prefix(prefix: str, session: dict) -> FetchResult:
             if blocked and not ALLOW_BLOCK_PAGES:
                 url, title, body = capture_page_details(page)
                 db.log_session_run(session["id"], prefix, "blocked", url, title, reason, body)
-                db.mark_session_blocked(session["id"], reason, int(os.getenv("COOLDOWN_MINUTES", "15")))
+                db.mark_session_blocked(session["id"], reason, COOLDOWN_MINUTES)
                 return FetchResult(status="blocked", message=reason)
 
             page.locator(_SEARCH_INPUT).fill(prefix)
