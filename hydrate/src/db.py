@@ -1,3 +1,4 @@
+import json
 import os
 
 from psycopg import connect
@@ -87,6 +88,9 @@ def claim_batch(batch_size: int, worker_id: str):
 
 
 def mark_done(business_id: int, result_dict: dict):
+    payload = dict(result_dict)
+    payload["business_id"] = business_id
+    payload["raw_json"] = json.dumps(payload.get("raw_json")) if payload.get("raw_json") is not None else None
     sql = """
     UPDATE business_enrichments
     SET status = 'done',
@@ -102,11 +106,11 @@ def mark_done(business_id: int, result_dict: dict):
         owner_name = %(owner_name)s,
         owner_phone = %(owner_phone)s,
         owner_email = %(owner_email)s,
-        raw_json = %(raw_json)s
+        raw_json = %(raw_json)s::jsonb
     WHERE business_id = %(business_id)s
     """
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(sql, result_dict)
+        cur.execute(sql, payload)
         conn.commit()
 
 
