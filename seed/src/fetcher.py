@@ -102,8 +102,11 @@ def fetch_prefix(prefix: str) -> dict:
         logger.info("[%s] submitting search", prefix)
         _submit_search(page, prefix)
 
+        # Wait for Kendo to fire its AJAX request and settle
+        page.wait_for_load_state("networkidle", timeout=20000)
+
         try:
-            page.wait_for_selector(_RESULTS_ROWS, timeout=20000)
+            page.wait_for_selector(_RESULTS_ROWS, timeout=10000)
         except Exception:
             logger.warning("[%s] no result rows appeared — 0 results", prefix)
             return {"prefix": prefix, "status": "ok", "rows": [], "total": 0}
