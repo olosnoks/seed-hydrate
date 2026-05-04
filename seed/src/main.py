@@ -6,7 +6,6 @@ from .fetcher import fetch_prefix
 from .state import (
     init_progress,
     pop_prefix,
-    requeue_prefix,
     mark_done,
     mark_failed,
     mark_blocked,
@@ -20,8 +19,6 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 logger = logging.getLogger(__name__)
-
-RESULT_LIMIT = int(os.getenv("RESULT_LIMIT", "1000"))
 
 
 def main():
@@ -45,14 +42,14 @@ def main():
             mark_blocked(prefix)
             continue
 
-        if status != "ok":
-            logger.error("[MAIN] failed on '%s'", prefix)
-            mark_failed(prefix)
+        if status == "needs_branch":
+            logger.info("[MAIN] '%s' returned %s results — branching into sub-prefixes", prefix, total)
+            branch_prefix(prefix)
             continue
 
-        if total >= RESULT_LIMIT and len(prefix) < 4:
-            logger.info("[MAIN] '%s' hit result limit (%s) — branching", prefix, total)
-            branch_prefix(prefix)
+        if status != "ok":
+            logger.error("[MAIN] failed on '%s' with status '%s'", prefix, status)
+            mark_failed(prefix)
             continue
 
         increment_records(total_upserted)
