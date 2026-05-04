@@ -1,7 +1,7 @@
 import logging
 import os
 
-from .db import init_db, upsert_businesses
+from .db import init_db
 from .fetcher import fetch_prefix
 from .state import (
     load_progress,
@@ -35,38 +35,35 @@ def main():
         logger.info("[MAIN] processing prefix '%s'", prefix)
         result = fetch_prefix(prefix)
         status = result.get("status")
-        rows = result.get("rows", [])
         total = result.get("total", 0)
+        total_upserted = result.get("total_upserted", 0)
 
         if status == "blocked":
-            logger.warning("[MAIN] blocked on prefix '%s' — marking blocked", prefix)
+            logger.warning("[MAIN] blocked on '%s'", prefix)
             mark_blocked(progress, prefix)
             save_progress(progress)
             continue
 
         if status != "ok":
-            logger.error("[MAIN] failed on prefix '%s' — marking failed", prefix)
+            logger.error("[MAIN] failed on '%s'", prefix)
             mark_failed(progress, prefix)
             save_progress(progress)
             continue
 
         if total >= RESULT_LIMIT and len(prefix) < 4:
             logger.info(
-                "[MAIN] prefix '%s' hit result limit (%s) — branching into longer prefixes",
+                "[MAIN] '%s' hit result limit (%s) — branching",
                 prefix, total
             )
             branch_prefix(progress, prefix)
             save_progress(progress)
             continue
 
-        if rows:
-            upsert_businesses(rows)
-            progress["total_records"] = progress.get("total_records", 0) + len(rows)
-            logger.info(
-                "[MAIN] upserted %s rows for prefix '%s' (total so far: %s)",
-                len(rows), prefix, progress["total_records"]
-            )
-
+        progress["total_records"] = progress.get("total_records", 0) + total_upserted
+        logger.info(
+            "[MAIN] '%s' done — %s upserted (grand total: %s)",
+            prefix, total_upserted, progress["total_records"]
+        )
         mark_done(progress, prefix)
         save_progress(progress)
 
