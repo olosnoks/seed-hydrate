@@ -4,13 +4,15 @@ import os
 from .db import init_db
 from .fetcher import fetch_prefix
 from .state import (
-    load_progress,
-    save_progress,
-    next_prefix,
+    init_progress,
+    pop_prefix,
+    requeue_prefix,
     mark_done,
     mark_failed,
     mark_blocked,
     branch_prefix,
+    increment_records,
+    snapshot,
 )
 
 logging.basicConfig(
@@ -24,10 +26,10 @@ RESULT_LIMIT = int(os.getenv("RESULT_LIMIT", "1000"))
 
 def main():
     init_db()
-    progress = load_progress()
+    init_progress()
 
     while True:
-        prefix = next_prefix(progress)
+        prefix = pop_prefix()
         if prefix is None:
             logger.info("[MAIN] queue exhausted — all prefixes done")
             break
@@ -40,32 +42,29 @@ def main():
 
         if status == "blocked":
             logger.warning("[MAIN] blocked on '%s'", prefix)
-            mark_blocked(progress, prefix)
-            save_progress(progress)
+            mark_blocked(prefix)
             continue
 
         if status != "ok":
             logger.error("[MAIN] failed on '%s'", prefix)
-            mark_failed(progress, prefix)
-            save_progress(progress)
+            mark_failed(prefix)
             continue
 
         if total >= RESULT_LIMIT and len(prefix) < 4:
-            logger.info(
-                "[MAIN] '%s' hit result limit (%s) — branching",
-                prefix, total
-            )
-            branch_prefix(progress, prefix)
-            save_progress(progress)
+            logger.info("[MAIN] '%s' hit result limit (%s) — branching", prefix, total)
+            branch_prefix(prefix)
             continue
 
-        progress["total_records"] = progress.get("total_records", 0) + total_upserted
+        increment_records(total_upserted)
+        mark_done(prefix)
+        state = snapshot()
         logger.info(
-            "[MAIN] '%s' done — %s upserted (grand total: %s)",
-            prefix, total_upserted, progress["total_records"]
+            "[MAIN] '%s' done — %s upserted | queue=%s done=%s total=%s",
+            prefix, total_upserted,
+            len(state.get("queue", [])),
+            len(state.get("done", [])),
+            state.get("total_records", 0),
         )
-        mark_done(progress, prefix)
-        save_progress(progress)
 
 
 if __name__ == "__main__":
