@@ -28,7 +28,7 @@ PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or "3.5")
 
 _SEARCH_INPUT = "input#businessNameTextBox"
 _SEARCH_BUTTON = "input#businessNameSearchButton"
-_RESULTS_DIV = "#businessSearchResultsDiv"
+_RESULTS_ROWS = "#businessSearchResultsDiv tbody tr[role='row']"
 PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
 
 
@@ -69,37 +69,35 @@ def fetch_prefix(prefix: str) -> dict:
     ) as context:
         page = context.new_page()
 
-        # Warmup only on a brand-new profile
         if fresh:
             logger.info("[%s] fresh profile — warming up on %s", prefix, WARMUP_URL)
             page.goto(WARMUP_URL, wait_until="domcontentloaded")
             _human_dwell(page, prefix)
 
-        # Navigate to search page
         logger.info("[%s] navigating to search page", prefix)
         page.goto(TARGET_URL, wait_until="networkidle")
 
         if _check_blocked(page, prefix):
             return {"prefix": prefix, "status": "blocked", "rows": []}
 
-        # Wait for search input
+        # Wait for search input to be interactive
         try:
             page.wait_for_selector(_SEARCH_INPUT, timeout=15000)
         except Exception:
-            logger.error("[%s] search input not found — page title: %s", prefix, page.title())
+            logger.error("[%s] search input not found", prefix)
             return {"prefix": prefix, "status": "no_input", "rows": []}
 
-        # Type the prefix and submit
+        # Type prefix and submit
         logger.info("[%s] typing prefix and submitting search", prefix)
         page.fill(_SEARCH_INPUT, prefix)
-        time.sleep(random.uniform(0.4, 0.9))  # brief pause like a human
+        time.sleep(random.uniform(0.4, 0.9))
         page.click(_SEARCH_BUTTON)
 
-        # Wait for results grid
+        # Wait for actual result rows (not just the container div which is always present)
         try:
-            page.wait_for_selector(_RESULTS_DIV, timeout=20000)
+            page.wait_for_selector(_RESULTS_ROWS, timeout=20000)
         except Exception:
-            logger.warning("[%s] results div never appeared — 0 results", prefix)
+            logger.warning("[%s] no result rows appeared — 0 results", prefix)
             return {"prefix": prefix, "status": "ok", "rows": [], "total": 0}
 
         total = parse_results_count(page)

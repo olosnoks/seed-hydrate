@@ -2,7 +2,8 @@ import math
 import re
 
 _ROW_SELECTOR = "#businessSearchResultsDiv tr[role='row']:has(td[role='gridcell'])"
-_PAGER_INFO = "#businessSearchResultsDiv > div > span.k-pager-info.k-label"
+_PAGER_INFO = "#businessSearchResultsDiv .k-pager-wrap span.k-pager-info.k-label"
+_PAGER_LINKS = "#businessSearchResultsDiv .k-pager-wrap ul li a.k-link[data-page]"
 _COL_NAME = 0
 _COL_ID = 1
 _COL_TYPE = 2
@@ -24,7 +25,6 @@ def parse_results_count(page) -> int:
     """
     try:
         text = page.locator(_PAGER_INFO).inner_text(timeout=3000)
-        # grab the number after 'of'
         m = re.search(r"of\s+([\d,]+)", text, re.IGNORECASE)
         if m:
             return int(m.group(1).replace(",", ""))
@@ -34,16 +34,15 @@ def parse_results_count(page) -> int:
 
 
 def _page_size_from_pager(page) -> int:
-    """Infer page size from the pager label (e.g. '1 - 10 of 1465' → 10)."""
+    """Infer page size from '1 - 10 of 1465 items' → 10."""
     try:
         text = page.locator(_PAGER_INFO).inner_text(timeout=3000)
-        # '1 - 10 of 1465 items'
         m = re.match(r"(\d+)\s*-\s*(\d+)", text.strip())
         if m:
             return int(m.group(2)) - int(m.group(1)) + 1
     except Exception:
         pass
-    return 10  # safe default
+    return 10
 
 
 def get_total_pages(page) -> int:
@@ -55,12 +54,9 @@ def get_total_pages(page) -> int:
 
 
 def get_next_page_link(page, current_page: int):
-    """Click the pager link for current_page+1.
-    The pager is a sliding window so we target data-page attribute directly.
-    Returns the locator if found, else None (we are on the last page).
-    """
+    """Return locator for the next page link, or None if on the last page."""
     target = current_page + 1
-    selector = f"#businessSearchResultsDiv > div > ul > li > a.k-link[data-page='{target}']"
+    selector = f"#businessSearchResultsDiv .k-pager-wrap ul li a.k-link[data-page='{target}']"
     locator = page.locator(selector)
     return locator if locator.count() > 0 else None
 
