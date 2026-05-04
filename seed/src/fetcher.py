@@ -246,7 +246,8 @@ def fetch_prefix(prefix: str, worker_id: int = 1) -> dict:
             except Exception as exc:
                 logger.warning("[PRELOAD] inject failed: %r", exc)
 
-        page.on("console", lambda msg: logger.warning("[CONSOLE][%s] %s", msg.type, msg.text) if msg.type in ("error", "warning") else None)
+        # Only log browser errors, suppress noisy warnings (WebGL, Quirks Mode, etc.)
+        page.on("console", lambda msg: logger.warning("[CONSOLE][%s] %s", msg.type, msg.text) if msg.type == "error" else None)
 
         def _on_response(resp):
             status = resp.status
