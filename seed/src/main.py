@@ -1,8 +1,7 @@
 import logging
 import os
-import string
 
-from .db import get_db_conn, upsert_businesses
+from .db import init_db, upsert_businesses
 from .fetcher import fetch_prefix
 from .state import (
     load_progress,
@@ -24,7 +23,7 @@ RESULT_LIMIT = int(os.getenv("RESULT_LIMIT", "1000"))
 
 
 def main():
-    conn = get_db_conn()
+    init_db()
     progress = load_progress()
 
     while True:
@@ -53,7 +52,7 @@ def main():
 
         if total >= RESULT_LIMIT and len(prefix) < 4:
             logger.info(
-                "[MAIN] prefix '%s' hit result limit (%s) — branching into 3-letter prefixes",
+                "[MAIN] prefix '%s' hit result limit (%s) — branching into longer prefixes",
                 prefix, total
             )
             branch_prefix(progress, prefix)
@@ -61,7 +60,7 @@ def main():
             continue
 
         if rows:
-            upsert_businesses(conn, rows)
+            upsert_businesses(rows)
             progress["total_records"] = progress.get("total_records", 0) + len(rows)
             logger.info(
                 "[MAIN] upserted %s rows for prefix '%s' (total so far: %s)",
