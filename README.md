@@ -35,4 +35,8 @@ docker compose up seed
 
 # 4. Once seed writes some rows, start hydrate
 docker compose up hydrate
+
+docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c "SELECT status, COUNT(*) FROM businesses GROUP BY status ORDER BY count DESC;"'
+
+cat data/progress.json | python3 -c "import json,sys; d=json.load(sys.stdin); print(f'done={len(d[\"done\"])} queue={len(d[\"queue\"])} total_records={d[\"total_records\"]}')"
 ```
