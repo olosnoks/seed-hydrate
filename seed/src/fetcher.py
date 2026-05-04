@@ -27,11 +27,10 @@ PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or "1.5")
 PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or "3.5")
 RESULT_WAIT_TIMEOUT_MS = int(os.getenv("RESULT_WAIT_TIMEOUT_MS") or "30000")
 
-_SEARCH_INPUT  = "input#businessNameTextBox"
-_SEARCH_BUTTON = "input[value='Search']"
-_GRID_ROW      = "#businessSearchResultsDiv tr[role='row']:has(td[role='gridcell'])"
-_GRID_DIV      = "#businessSearchResultsDiv"
-_COUNT_LABEL   = "label#search-detail-count"
+_SEARCH_INPUT = "input#businessNameTextBox"
+_GRID_ROW     = "#businessSearchResultsDiv tr[role='row']:has(td[role='gridcell'])"
+_GRID_DIV     = "#businessSearchResultsDiv"
+_COUNT_LABEL  = "label#search-detail-count"
 _NO_RESULTS_PHRASES = ("no record", "no results", "0 items", "no business")
 
 PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
@@ -62,8 +61,30 @@ def _check_blocked(page, prefix: str) -> bool:
     return False
 
 
+def _log_page_state(page, prefix: str, label: str) -> None:
+    try:
+        textbox_val = page.locator(_SEARCH_INPUT).input_value()
+    except Exception:
+        textbox_val = "?"
+    try:
+        count_text = page.locator(_COUNT_LABEL).first.inner_text(timeout=500).strip()
+    except Exception:
+        count_text = "?"
+    try:
+        row_count = page.locator(_GRID_ROW).count()
+    except Exception:
+        row_count = -1
+    try:
+        grid_text = page.locator(_GRID_DIV).first.inner_text(timeout=500)[:200].strip()
+    except Exception:
+        grid_text = "?"
+    logger.info(
+        "[%s] %s — textbox=%r count_label=%r grid_rows=%s grid_preview=%r",
+        prefix, label, textbox_val, count_text, row_count, grid_text
+    )
+
+
 def _wait_for_results(page, timeout_ms: int = RESULT_WAIT_TIMEOUT_MS) -> None:
-    """Poll for results the same way ms-businesses-etl does."""
     deadline = time.monotonic() + timeout_ms / 1000
     while time.monotonic() < deadline:
         try:
@@ -87,33 +108,35 @@ def _wait_for_results(page, timeout_ms: int = RESULT_WAIT_TIMEOUT_MS) -> None:
         except Exception:
             pass
         time.sleep(0.3)
-    logger.warning("[WAIT] timed out after %sms", timeout_ms)
+    logger.warning("[WAIT] timed out after %sms — dumping page state", timeout_ms)
 
 
 def _click_search(page, prefix: str) -> None:
-    """Type char-by-char so jQuery keypress listeners fire, then click the Search button."""
     textbox = page.locator(_SEARCH_INPUT)
     textbox.wait_for(timeout=15000)
     time.sleep(random.uniform(0.25, 0.9))
     textbox.click()
-    time.sleep(random.uniform(0.25, 0.9))
-    textbox.fill("")
     time.sleep(random.uniform(0.1, 0.3))
+    textbox.fill("")
 
-    # Type character by character to fire per-keystroke jQuery events
     for ch in prefix:
         textbox.type(ch, delay=random.randint(80, 180))
     logger.info("[%s] typed prefix", prefix)
 
-    time.sleep(random.uniform(0.4, 1.2))
+    # Select 'Starting With' search type
+    try:
+        page.locator("label:has-text('Starting With')").click(timeout=2000)
+        logger.info("[%s] selected Starting With", prefix)
+    except Exception:
+        logger.warning("[%s] could not click Starting With label", prefix)
 
-    # Try Search button, then Enter, then JS fallback
+    time.sleep(random.uniform(0.3, 0.7))
+
     clicked = False
     for selector in ["input[value='Search']", "button:has-text('Search')", "text=Search"]:
         try:
             btn = page.locator(selector).first
             btn.wait_for(timeout=3000)
-            time.sleep(random.uniform(0.2, 0.6))
             btn.click(timeout=3000, delay=random.randint(50, 160))
             logger.info("[%s] clicked Search via %s", prefix, selector)
             clicked = True
@@ -131,13 +154,11 @@ def _click_search(page, prefix: str) -> None:
 
     if not clicked:
         page.evaluate(
-            """
-            () => {
+            """() => {
                 const el = [...document.querySelectorAll('input,button')]
                     .find(x => (x.value || x.innerText || '').trim() === 'Search');
                 if (el) el.click();
-            }
-            """
+            }"""
         )
         logger.info("[%s] submitted via JS click fallback", prefix)
 
@@ -164,7 +185,6 @@ def fetch_prefix(prefix: str) -> dict:
             warmup_page.close()
 
         page = browser.new_page()
-
         logger.info("[%s] navigating to search page", prefix)
         page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=30000)
 
@@ -173,7 +193,9 @@ def fetch_prefix(prefix: str) -> dict:
 
         time.sleep(random.uniform(1.5, 3.0))
         _click_search(page, prefix)
+        _log_page_state(page, prefix, "after click")
         _wait_for_results(page)
+        _log_page_state(page, prefix, "after wait")
 
         if _check_blocked(page, prefix):
             return {"prefix": prefix, "status": "blocked", "rows": []}
