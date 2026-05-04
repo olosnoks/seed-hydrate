@@ -27,8 +27,9 @@ WARMUP_DWELL_MIN = float(os.getenv("WARMUP_DWELL_MIN") or "4.0")
 WARMUP_DWELL_MAX = float(os.getenv("WARMUP_DWELL_MAX") or "9.0")
 PRE_FETCH_DELAY_MIN = float(os.getenv("PRE_FETCH_DELAY_MIN") or "2.0")
 PRE_FETCH_DELAY_MAX = float(os.getenv("PRE_FETCH_DELAY_MAX") or "5.0")
-PAGE_DELAY_MIN = float(os.getenv("INTER_PAGE_DELAY_MIN") or "1.5")
-PAGE_DELAY_MAX = float(os.getenv("INTER_PAGE_DELAY_MAX") or "3.5")
+# Support both PAGE_DELAY_MIN and INTER_PAGE_DELAY_MIN for .env compatibility
+PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or os.getenv("INTER_PAGE_DELAY_MIN") or "1.5")
+PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or os.getenv("INTER_PAGE_DELAY_MAX") or "3.5")
 RESULT_WAIT_TIMEOUT_MS = int(os.getenv("RESULT_WAIT_TIMEOUT_MS") or "20000")
 
 _SEARCH_INPUT = "input#businessNameTextBox"
@@ -36,8 +37,6 @@ _GRID_ROW     = "#businessSearchResultsDiv tr[role='row']:has(td[role='gridcell'
 _GRID_DIV     = "#businessSearchResultsDiv"
 _COUNT_LABEL  = "label#search-detail-count"
 _NO_RESULTS_PHRASES = ("no record", "no results", "0 items", "no business")
-
-PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
 
 _PRELOAD_JS_PATH = Path(__file__).parent / "preload.js"
 _PRELOAD_JS: str | None = None
@@ -51,6 +50,10 @@ def _get_preload_js() -> str | None:
         except Exception as exc:
             logger.warning("[PRELOAD] could not read %s: %r", _PRELOAD_JS_PATH, exc)
     return _PRELOAD_JS
+
+
+def _profile_dir(worker_id: int) -> str:
+    return os.path.join(SESSION_DIR, f"session_{worker_id}")
 
 
 def _is_fresh_profile(profile_dir: str) -> bool:
@@ -205,18 +208,19 @@ def _click_search(page, prefix: str) -> None:
         logger.info("[%s] submitted via JS click fallback", prefix)
 
 
-def fetch_prefix(prefix: str) -> dict:
+def fetch_prefix(prefix: str, worker_id: int = 1) -> dict:
     if not TARGET_URL:
         raise RuntimeError("TARGET_URL env var is required")
 
-    os.makedirs(PROFILE_DIR, exist_ok=True)
-    fresh = _is_fresh_profile(PROFILE_DIR)
+    profile_dir = _profile_dir(worker_id)
+    os.makedirs(profile_dir, exist_ok=True)
+    fresh = _is_fresh_profile(profile_dir)
     time.sleep(random.uniform(PRE_FETCH_DELAY_MIN, PRE_FETCH_DELAY_MAX))
 
     with Camoufox(
         headless=HEADLESS,
         persistent_context=True,
-        user_data_dir=PROFILE_DIR,
+        user_data_dir=profile_dir,
         geoip=True,
         i_know_what_im_doing=True,
     ) as browser:
@@ -229,7 +233,7 @@ def fetch_prefix(prefix: str) -> dict:
                     warmup_page.add_init_script(preload)
                 except Exception as exc:
                     logger.warning("[PRELOAD] warmup inject failed: %r", exc)
-            logger.info("[%s] fresh profile — warming up at %s", prefix, WARMUP_URL)
+            logger.info("[W%s][%s] fresh profile — warming up at %s", worker_id, prefix, WARMUP_URL)
             warmup_page.goto(WARMUP_URL, wait_until="domcontentloaded", timeout=20000)
             _human_dwell(warmup_page, "warmup")
             warmup_page.close()
@@ -239,7 +243,6 @@ def fetch_prefix(prefix: str) -> dict:
         if preload:
             try:
                 page.add_init_script(preload)
-                logger.info("[PRELOAD] injected preload.js")
             except Exception as exc:
                 logger.warning("[PRELOAD] inject failed: %r", exc)
 
@@ -255,7 +258,7 @@ def fetch_prefix(prefix: str) -> dict:
 
         page.on("response", _on_response)
 
-        logger.info("[%s] navigating to search page", prefix)
+        logger.info("[W%s][%s] navigating to search page", worker_id, prefix)
         page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=30000)
 
         if _check_blocked(page, prefix):
@@ -275,11 +278,11 @@ def fetch_prefix(prefix: str) -> dict:
 
         total = parse_results_count(page)
         total_pages = get_total_pages(page)
-        logger.info("[%s] total=%s pages=%s", prefix, total, total_pages)
+        logger.info("[W%s][%s] total=%s pages=%s", worker_id, prefix, total, total_pages)
 
-        # Check BEFORE scraping any pages -- if at the cap, branch into sub-prefixes
+        # Check BEFORE scraping -- if at the site cap, branch into sub-prefixes
         if total >= RESULT_LIMIT:
-            logger.info("[%s] total %s >= RESULT_LIMIT %s — needs branch, skipping scrape", prefix, total, RESULT_LIMIT)
+            logger.info("[W%s][%s] total %s >= RESULT_LIMIT %s — needs branch", worker_id, prefix, total, RESULT_LIMIT)
             return {"prefix": prefix, "status": "needs_branch", "total": total}
 
         seen_ids: set[int] = set()
@@ -291,9 +294,9 @@ def fetch_prefix(prefix: str) -> dict:
             if rows:
                 upsert_businesses(rows)
                 total_upserted += len(rows)
-                logger.info("[%s] page %s/%s — upserted %s rows (running total: %s)", prefix, current_page, total_pages, len(rows), total_upserted)
+                logger.info("[W%s][%s] page %s/%s — upserted %s rows (running total: %s)", worker_id, prefix, current_page, total_pages, len(rows), total_upserted)
             else:
-                logger.info("[%s] page %s/%s — 0 rows", prefix, current_page, total_pages)
+                logger.info("[W%s][%s] page %s/%s — 0 rows", worker_id, prefix, current_page, total_pages)
 
             next_link = get_next_page_link(page, current_page)
             if next_link is None:
@@ -304,5 +307,5 @@ def fetch_prefix(prefix: str) -> dict:
             page.wait_for_timeout(random.randint(1200, 2200))
             current_page += 1
 
-        logger.info("[%s] done — %s rows upserted to postgres", prefix, total_upserted)
+        logger.info("[W%s][%s] done — %s rows upserted", worker_id, prefix, total_upserted)
         return {"prefix": prefix, "status": "ok", "total": total, "total_upserted": total_upserted}

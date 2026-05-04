@@ -1,5 +1,7 @@
 import logging
 import os
+import threading
+import time
 
 from .db import init_db
 from .fetcher import fetch_prefix
@@ -16,52 +18,81 @@ from .state import (
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
+    format="%(asctime)s [%(levelname)s] %(name)s %(message)s",
 )
 logger = logging.getLogger(__name__)
 
+WORKERS = int(os.getenv("WORKERS", "1"))
+WORKER_STAGGER = float(os.getenv("WORKER_STAGGER", "3.0"))
 
-def main():
-    init_db()
-    init_progress()
 
+def _worker(worker_id: int):
+    log = logging.getLogger(f"worker-{worker_id}")
     while True:
         prefix = pop_prefix()
         if prefix is None:
-            logger.info("[MAIN] queue exhausted — all prefixes done")
+            log.info("[W%s] queue empty, exiting", worker_id)
             break
 
-        logger.info("[MAIN] processing prefix '%s'", prefix)
-        result = fetch_prefix(prefix)
+        log.info("[W%s] processing '%s'", worker_id, prefix)
+        try:
+            result = fetch_prefix(prefix, worker_id=worker_id)
+        except Exception as exc:
+            log.exception("[W%s] unhandled exception on '%s': %r", worker_id, prefix, exc)
+            mark_failed(prefix)
+            continue
+
         status = result.get("status")
         total = result.get("total", 0)
         total_upserted = result.get("total_upserted", 0)
 
         if status == "blocked":
-            logger.warning("[MAIN] blocked on '%s'", prefix)
+            log.warning("[W%s] blocked on '%s'", worker_id, prefix)
             mark_blocked(prefix)
             continue
 
         if status == "needs_branch":
-            logger.info("[MAIN] '%s' returned %s results — branching into sub-prefixes", prefix, total)
+            log.info("[W%s] '%s' hit limit (%s) — branching", worker_id, prefix, total)
             branch_prefix(prefix)
             continue
 
         if status != "ok":
-            logger.error("[MAIN] failed on '%s' with status '%s'", prefix, status)
+            log.error("[W%s] failed on '%s' status='%s'", worker_id, prefix, status)
             mark_failed(prefix)
             continue
 
         increment_records(total_upserted)
         mark_done(prefix)
         state = snapshot()
-        logger.info(
-            "[MAIN] '%s' done — %s upserted | queue=%s done=%s total=%s",
-            prefix, total_upserted,
+        log.info(
+            "[W%s] '%s' done — %s upserted | queue=%s done=%s total=%s",
+            worker_id, prefix, total_upserted,
             len(state.get("queue", [])),
             len(state.get("done", [])),
             state.get("total_records", 0),
         )
+
+
+def main():
+    init_db()
+    init_progress()
+
+    if WORKERS <= 1:
+        _worker(1)
+        return
+
+    threads = []
+    for i in range(1, WORKERS + 1):
+        t = threading.Thread(target=_worker, args=(i,), daemon=True, name=f"seed-worker-{i}")
+        threads.append(t)
+        t.start()
+        if i < WORKERS:
+            time.sleep(WORKER_STAGGER)
+
+    for t in threads:
+        t.join()
+
+    logger.info("[MAIN] all workers finished")
 
 
 if __name__ == "__main__":
