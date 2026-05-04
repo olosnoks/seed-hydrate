@@ -21,6 +21,7 @@ TARGET_URL = os.getenv("TARGET_URL")
 WARMUP_URL = os.getenv("WARMUP_URL", "https://corp.sos.ms.gov/")
 HEADLESS = os.getenv("HEADLESS", "true").lower() == "true"
 SESSION_DIR = os.getenv("SESSION_DIR", "/app/sessions")
+RESULT_LIMIT = int(os.getenv("RESULT_LIMIT", "1000"))
 
 WARMUP_DWELL_MIN = float(os.getenv("WARMUP_DWELL_MIN") or "4.0")
 WARMUP_DWELL_MAX = float(os.getenv("WARMUP_DWELL_MAX") or "9.0")
@@ -244,7 +245,6 @@ def fetch_prefix(prefix: str) -> dict:
 
         page.on("console", lambda msg: logger.warning("[CONSOLE][%s] %s", msg.type, msg.text) if msg.type in ("error", "warning") else None)
 
-        # Only log non-200 responses and the search endpoint — no body dumping
         def _on_response(resp):
             status = resp.status
             url = resp.url
@@ -276,6 +276,11 @@ def fetch_prefix(prefix: str) -> dict:
         total = parse_results_count(page)
         total_pages = get_total_pages(page)
         logger.info("[%s] total=%s pages=%s", prefix, total, total_pages)
+
+        # Check BEFORE scraping any pages -- if at the cap, branch into sub-prefixes
+        if total >= RESULT_LIMIT:
+            logger.info("[%s] total %s >= RESULT_LIMIT %s — needs branch, skipping scrape", prefix, total, RESULT_LIMIT)
+            return {"prefix": prefix, "status": "needs_branch", "total": total}
 
         seen_ids: set[int] = set()
         total_upserted = 0
