@@ -25,9 +25,9 @@ PRE_FETCH_DELAY_MIN = float(os.getenv("PRE_FETCH_DELAY_MIN") or "2.0")
 PRE_FETCH_DELAY_MAX = float(os.getenv("PRE_FETCH_DELAY_MAX") or "5.0")
 PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or "1.5")
 PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or "3.5")
+TYPE_DELAY_MS = int(os.getenv("TYPE_DELAY_MS") or "80")  # ms between keystrokes
 
 _SEARCH_INPUT = "input#businessNameTextBox"
-_SEARCH_BUTTON = "input#businessNameSearchButton"
 _RESULTS_ROWS = "#businessSearchResultsDiv tbody tr[role='row']"
 PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
 
@@ -80,20 +80,21 @@ def fetch_prefix(prefix: str) -> dict:
         if _check_blocked(page, prefix):
             return {"prefix": prefix, "status": "blocked", "rows": []}
 
-        # Wait for search input to be interactive
+        # Wait for search input
         try:
             page.wait_for_selector(_SEARCH_INPUT, timeout=15000)
         except Exception:
             logger.error("[%s] search input not found", prefix)
             return {"prefix": prefix, "status": "no_input", "rows": []}
 
-        # Type prefix and submit
+        # Click to focus, type with real keystrokes, submit with Enter
         logger.info("[%s] typing prefix and submitting search", prefix)
-        page.fill(_SEARCH_INPUT, prefix)
-        time.sleep(random.uniform(0.4, 0.9))
-        page.click(_SEARCH_BUTTON)
+        page.click(_SEARCH_INPUT)
+        page.type(_SEARCH_INPUT, prefix, delay=TYPE_DELAY_MS)
+        time.sleep(random.uniform(0.3, 0.7))
+        page.press(_SEARCH_INPUT, "Enter")
 
-        # Wait for actual result rows (not just the container div which is always present)
+        # Wait for actual result rows
         try:
             page.wait_for_selector(_RESULTS_ROWS, timeout=20000)
         except Exception:
