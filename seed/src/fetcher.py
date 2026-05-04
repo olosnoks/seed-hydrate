@@ -21,8 +21,6 @@ SESSION_DIR = os.getenv("SESSION_DIR", "/app/sessions")
 
 WARMUP_DWELL_MIN = float(os.getenv("WARMUP_DWELL_MIN") or "4.0")
 WARMUP_DWELL_MAX = float(os.getenv("WARMUP_DWELL_MAX") or "9.0")
-# How long to dwell on the search page BEFORE clicking — lets Akamai JS run
-# and set ak_bmsc / bm_sz cookies that are required for the XHR POST.
 AKAMAI_DWELL_MIN = float(os.getenv("AKAMAI_DWELL_MIN") or "6.0")
 AKAMAI_DWELL_MAX = float(os.getenv("AKAMAI_DWELL_MAX") or "12.0")
 PRE_FETCH_DELAY_MIN = float(os.getenv("PRE_FETCH_DELAY_MIN") or "2.0")
@@ -91,7 +89,7 @@ def _log_page_state(page, prefix: str, label: str) -> None:
     except Exception:
         grid_html = "?"
     logger.info(
-        "[%s] %s — textbox=%r count_label=%r grid_rows=%s grid_html=%r",
+        "[%s] %s \u2014 textbox=%r count_label=%r grid_rows=%s grid_html=%r",
         prefix, label, textbox_val, count_text, row_count, grid_html
     )
 
@@ -192,11 +190,11 @@ def fetch_prefix(prefix: str) -> dict:
         persistent_context=True,
         user_data_dir=PROFILE_DIR,
         geoip=True,
+        i_know_what_im_doing=True,
     ) as browser:
-        # --- warmup on fresh profile only ---
         if fresh:
             warmup_page = browser.new_page()
-            logger.info("[%s] fresh profile — warming up at %s", prefix, WARMUP_URL)
+            logger.info("[%s] fresh profile \u2014 warming up at %s", prefix, WARMUP_URL)
             warmup_page.goto(WARMUP_URL, wait_until="domcontentloaded", timeout=20000)
             _human_dwell(warmup_page, "warmup")
             warmup_page.close()
@@ -223,8 +221,6 @@ def fetch_prefix(prefix: str) -> dict:
         if _check_blocked(page, prefix):
             return {"prefix": prefix, "status": "blocked", "rows": []}
 
-        # Always dwell here — Akamai's JS needs time to evaluate the browser
-        # and issue valid ak_bmsc / bm_sz cookies before we POST to CorpServices.asmx
         _log_akamai_cookies(page, "before-dwell")
         _human_dwell(page, "akamai-settle", lo=AKAMAI_DWELL_MIN, hi=AKAMAI_DWELL_MAX)
         _log_akamai_cookies(page, "after-dwell")
@@ -248,7 +244,7 @@ def fetch_prefix(prefix: str) -> dict:
         while True:
             rows = extract_rows_from_current_page(page, prefix, seen_ids)
             all_rows.extend(rows)
-            logger.info("[%s] page %s/%s — %s rows", prefix, current_page, total_pages, len(rows))
+            logger.info("[%s] page %s/%s \u2014 %s rows", prefix, current_page, total_pages, len(rows))
 
             next_link = get_next_page_link(page, current_page)
             if next_link is None:
@@ -259,5 +255,5 @@ def fetch_prefix(prefix: str) -> dict:
             page.wait_for_timeout(random.randint(1200, 2200))
             current_page += 1
 
-        logger.info("[%s] done — %s rows", prefix, len(all_rows))
+        logger.info("[%s] done \u2014 %s rows", prefix, len(all_rows))
         return {"prefix": prefix, "status": "ok", "rows": all_rows, "total": total}

@@ -17,6 +17,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libnss3 libnspr4 \
     # Audio stub (Firefox links against it even in headless)
     libasound2 \
+    # Mesa software GL -- required for WebGL in headless containers.
+    # Without this Akamai's sensor script (ak_bmsc) fails to run and
+    # never issues cookies, causing 403 on CorpServices.asmx POSTs.
+    libgl1-mesa-dri libgl1-mesa-glx libegl1-mesa \
     # Misc
     libdbus-glib-1-2 libpci3 \
     && rm -rf /var/lib/apt/lists/*
