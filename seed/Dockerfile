@@ -2,8 +2,23 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
+# System deps required by Camoufox/Firefox headless
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl wget ca-certificates gnupg \
+    # GTK3 + GLib (Firefox XPCOM requirement)
+    libgtk-3-0 libglib2.0-0 \
+    # X11 / display stack for headless
+    libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxcursor1 \
+    libxdamage1 libxext6 libxfixes3 libxi6 libxrandr2 libxrender1 \
+    libxss1 libxtst6 \
+    # Fonts (prevents font-loading crashes)
+    fonts-liberation fontconfig \
+    # NSS / crypto
+    libnss3 libnspr4 \
+    # Audio stub (Firefox links against it even in headless)
+    libasound2 \
+    # Misc
+    libdbus-glib-1-2 libpci3 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
