@@ -18,6 +18,7 @@ TARGET_URL = os.getenv("TARGET_URL")
 WARMUP_URL = os.getenv("WARMUP_URL", "https://corp.sos.ms.gov/")
 HEADLESS = os.getenv("HEADLESS", "true").lower() == "true"
 SESSION_DIR = os.getenv("SESSION_DIR", "/app/sessions")
+DEBUG_DIR = os.getenv("DEBUG_DIR", "/app/debug")
 
 WARMUP_DWELL_MIN = float(os.getenv("WARMUP_DWELL_MIN") or "4.0")
 WARMUP_DWELL_MAX = float(os.getenv("WARMUP_DWELL_MAX") or "9.0")
@@ -25,7 +26,7 @@ PRE_FETCH_DELAY_MIN = float(os.getenv("PRE_FETCH_DELAY_MIN") or "2.0")
 PRE_FETCH_DELAY_MAX = float(os.getenv("PRE_FETCH_DELAY_MAX") or "5.0")
 PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or "1.5")
 PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or "3.5")
-TYPE_DELAY_MS = int(os.getenv("TYPE_DELAY_MS") or "80")  # ms between keystrokes
+TYPE_DELAY_MS = int(os.getenv("TYPE_DELAY_MS") or "80")
 
 _SEARCH_INPUT = "input#businessNameTextBox"
 _RESULTS_ROWS = "#businessSearchResultsDiv tbody tr[role='row']"
@@ -53,6 +54,16 @@ def _check_blocked(page, prefix: str) -> bool:
     return False
 
 
+def _screenshot(page, name: str):
+    os.makedirs(DEBUG_DIR, exist_ok=True)
+    path = os.path.join(DEBUG_DIR, f"{name}.png")
+    try:
+        page.screenshot(path=path, full_page=True)
+        logger.info("screenshot saved: %s", path)
+    except Exception as e:
+        logger.warning("screenshot failed: %s", e)
+
+
 def fetch_prefix(prefix: str) -> dict:
     if not TARGET_URL:
         raise RuntimeError("TARGET_URL env var is required")
@@ -78,27 +89,52 @@ def fetch_prefix(prefix: str) -> dict:
         page.goto(TARGET_URL, wait_until="networkidle")
 
         if _check_blocked(page, prefix):
+            _screenshot(page, "blocked")
             return {"prefix": prefix, "status": "blocked", "rows": []}
 
-        # Wait for search input
+        _screenshot(page, "01_page_loaded")
+
         try:
             page.wait_for_selector(_SEARCH_INPUT, timeout=15000)
         except Exception:
             logger.error("[%s] search input not found", prefix)
+            _screenshot(page, "02_no_input")
             return {"prefix": prefix, "status": "no_input", "rows": []}
 
-        # Click to focus, type with real keystrokes, submit with Enter
+        # Log what's in the input before we type
+        input_val = page.locator(_SEARCH_INPUT).input_value()
+        logger.info("[%s] input value before type: '%s'", prefix, input_val)
+
         logger.info("[%s] typing prefix and submitting search", prefix)
         page.click(_SEARCH_INPUT)
         page.type(_SEARCH_INPUT, prefix, delay=TYPE_DELAY_MS)
+
+        # Log what's in the input after typing
+        input_val = page.locator(_SEARCH_INPUT).input_value()
+        logger.info("[%s] input value after type: '%s'", prefix, input_val)
+
+        _screenshot(page, "02_after_type")
+
         time.sleep(random.uniform(0.3, 0.7))
         page.press(_SEARCH_INPUT, "Enter")
 
-        # Wait for actual result rows
+        # Wait 3s then screenshot regardless of whether rows appear
+        time.sleep(3)
+        _screenshot(page, "03_after_enter")
+
+        # Log page HTML around results div
+        html = page.content()
+        idx = html.lower().find("businesssearchresults")
+        if idx >= 0:
+            logger.info("[%s] results div HTML snippet:\n%s", prefix, html[idx:idx+500])
+        else:
+            logger.warning("[%s] businessSearchResultsDiv not found in HTML!", prefix)
+
         try:
-            page.wait_for_selector(_RESULTS_ROWS, timeout=20000)
+            page.wait_for_selector(_RESULTS_ROWS, timeout=17000)
         except Exception:
             logger.warning("[%s] no result rows appeared — 0 results", prefix)
+            _screenshot(page, "04_timeout")
             return {"prefix": prefix, "status": "ok", "rows": [], "total": 0}
 
         total = parse_results_count(page)
