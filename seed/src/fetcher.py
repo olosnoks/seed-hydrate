@@ -25,15 +25,24 @@ PRE_FETCH_DELAY_MIN = float(os.getenv("PRE_FETCH_DELAY_MIN") or "2.0")
 PRE_FETCH_DELAY_MAX = float(os.getenv("PRE_FETCH_DELAY_MAX") or "5.0")
 PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or "1.5")
 PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or "3.5")
+RESULT_WAIT_TIMEOUT_MS = int(os.getenv("RESULT_WAIT_TIMEOUT_MS") or "30000")
 
 _SEARCH_INPUT  = "input#businessNameTextBox"
-_SEARCH_BUTTON = "input#businessNameSearchButton"
-_RESULTS_ROWS  = "#businessSearchResultsDiv > table > tbody tr[role='row']"
+_SEARCH_BUTTON = "input[value='Search']"
+_GRID_ROW      = "#businessSearchResultsDiv tr[role='row']:has(td[role='gridcell'])"
+_GRID_DIV      = "#businessSearchResultsDiv"
+_COUNT_LABEL   = "label#search-detail-count"
+_NO_RESULTS_PHRASES = ("no record", "no results", "0 items", "no business")
+
 PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
 
 
 def _is_fresh_profile(profile_dir: str) -> bool:
-    return not os.path.exists(profile_dir) or not os.listdir(profile_dir)
+    import pathlib
+    p = pathlib.Path(profile_dir)
+    if not p.exists():
+        return True
+    return not any(p.iterdir())
 
 
 def _human_dwell(page, label: str):
@@ -41,7 +50,7 @@ def _human_dwell(page, label: str):
     logger.info("[%s] dwelling %.1fs", label, dwell)
     page.mouse.move(random.randint(100, 800), random.randint(100, 400))
     time.sleep(dwell / 2)
-    page.mouse.wheel(0, random.randint(200, 600))
+    page.evaluate("window.scrollBy(0, " + str(random.randint(100, 300)) + ")")
     time.sleep(dwell / 2)
 
 
@@ -51,6 +60,86 @@ def _check_blocked(page, prefix: str) -> bool:
         logger.warning("[%s] Akamai block detected at %s", prefix, page.url)
         return True
     return False
+
+
+def _wait_for_results(page, timeout_ms: int = RESULT_WAIT_TIMEOUT_MS) -> None:
+    """Poll for results the same way ms-businesses-etl does."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        try:
+            if page.locator(_GRID_ROW).count() > 0:
+                logger.info("[WAIT] table rows detected")
+                return
+        except Exception:
+            pass
+        try:
+            text = page.locator(_COUNT_LABEL).first.inner_text(timeout=300).strip()
+            if text and text != "0":
+                logger.info("[WAIT] count label: %s", text)
+                return
+        except Exception:
+            pass
+        try:
+            grid_text = page.locator(_GRID_DIV).first.inner_text(timeout=300).lower()
+            if any(p in grid_text for p in _NO_RESULTS_PHRASES):
+                logger.info("[WAIT] no-results text detected")
+                return
+        except Exception:
+            pass
+        time.sleep(0.3)
+    logger.warning("[WAIT] timed out after %sms", timeout_ms)
+
+
+def _click_search(page, prefix: str) -> None:
+    """Type char-by-char so jQuery keypress listeners fire, then click the Search button."""
+    textbox = page.locator(_SEARCH_INPUT)
+    textbox.wait_for(timeout=15000)
+    time.sleep(random.uniform(0.25, 0.9))
+    textbox.click()
+    time.sleep(random.uniform(0.25, 0.9))
+    textbox.fill("")
+    time.sleep(random.uniform(0.1, 0.3))
+
+    # Type character by character to fire per-keystroke jQuery events
+    for ch in prefix:
+        textbox.type(ch, delay=random.randint(80, 180))
+    logger.info("[%s] typed prefix", prefix)
+
+    time.sleep(random.uniform(0.4, 1.2))
+
+    # Try Search button, then Enter, then JS fallback
+    clicked = False
+    for selector in ["input[value='Search']", "button:has-text('Search')", "text=Search"]:
+        try:
+            btn = page.locator(selector).first
+            btn.wait_for(timeout=3000)
+            time.sleep(random.uniform(0.2, 0.6))
+            btn.click(timeout=3000, delay=random.randint(50, 160))
+            logger.info("[%s] clicked Search via %s", prefix, selector)
+            clicked = True
+            break
+        except Exception:
+            continue
+
+    if not clicked:
+        try:
+            textbox.press("Enter")
+            logger.info("[%s] submitted via Enter", prefix)
+            clicked = True
+        except Exception:
+            pass
+
+    if not clicked:
+        page.evaluate(
+            """
+            () => {
+                const el = [...document.querySelectorAll('input,button')]
+                    .find(x => (x.value || x.innerText || '').trim() === 'Search');
+                if (el) el.click();
+            }
+            """
+        )
+        logger.info("[%s] submitted via JS click fallback", prefix)
 
 
 def fetch_prefix(prefix: str) -> dict:
@@ -67,41 +156,31 @@ def fetch_prefix(prefix: str) -> dict:
         user_data_dir=PROFILE_DIR,
         geoip=True,
     ) as browser:
-        # With persistent_context, use the pre-existing page instead of new_page()
-        page = browser.pages[0] if browser.pages else browser.new_page()
-
         if fresh:
-            logger.info("[%s] fresh profile — warming up on %s", prefix, WARMUP_URL)
-            page.goto(WARMUP_URL, wait_until="domcontentloaded")
-            _human_dwell(page, prefix)
+            warmup_page = browser.new_page()
+            logger.info("[%s] fresh profile — warming up", prefix)
+            warmup_page.goto(WARMUP_URL, wait_until="domcontentloaded", timeout=20000)
+            _human_dwell(warmup_page, prefix)
+            warmup_page.close()
+
+        page = browser.new_page()
 
         logger.info("[%s] navigating to search page", prefix)
-        page.goto(TARGET_URL, wait_until="networkidle")
+        page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=30000)
 
         if _check_blocked(page, prefix):
             return {"prefix": prefix, "status": "blocked", "rows": []}
 
-        try:
-            page.wait_for_selector(_SEARCH_INPUT, timeout=15000)
-        except Exception:
-            logger.error("[%s] search input not found", prefix)
-            return {"prefix": prefix, "status": "no_input", "rows": []}
+        time.sleep(random.uniform(1.5, 3.0))
+        _click_search(page, prefix)
+        _wait_for_results(page)
 
-        logger.info("[%s] filling input and clicking search button", prefix)
-        page.locator(_SEARCH_INPUT).fill(prefix)
-        time.sleep(0.5)
-        page.locator(_SEARCH_BUTTON).click()
-
-        # Results are rendered client-side by jQuery — wait for rows
-        try:
-            page.wait_for_selector(_RESULTS_ROWS, timeout=15000)
-        except Exception:
-            logger.warning("[%s] no result rows appeared — 0 results", prefix)
-            return {"prefix": prefix, "status": "ok", "rows": [], "total": 0}
+        if _check_blocked(page, prefix):
+            return {"prefix": prefix, "status": "blocked", "rows": []}
 
         total = parse_results_count(page)
         total_pages = get_total_pages(page)
-        logger.info("[%s] total results: %s across %s page(s)", prefix, total, total_pages)
+        logger.info("[%s] total=%s pages=%s", prefix, total, total_pages)
 
         seen_ids: set[int] = set()
         all_rows = []
@@ -110,17 +189,16 @@ def fetch_prefix(prefix: str) -> dict:
         while True:
             rows = extract_rows_from_current_page(page, prefix, seen_ids)
             all_rows.extend(rows)
-            logger.info("[%s] page %s/%s — %s rows (running total: %s)",
-                        prefix, current_page, total_pages, len(rows), len(all_rows))
+            logger.info("[%s] page %s/%s — %s rows", prefix, current_page, total_pages, len(rows))
 
             next_link = get_next_page_link(page, current_page)
             if next_link is None:
                 break
 
             time.sleep(random.uniform(PAGE_DELAY_MIN, PAGE_DELAY_MAX))
-            next_link.click()
-            page.wait_for_load_state("networkidle")
+            next_link.click(timeout=5000, delay=random.randint(40, 140))
+            page.wait_for_timeout(random.randint(1200, 2200))
             current_page += 1
 
-        logger.info("[%s] done — %s total rows collected", prefix, len(all_rows))
+        logger.info("[%s] done — %s rows", prefix, len(all_rows))
         return {"prefix": prefix, "status": "ok", "rows": all_rows, "total": total}
