@@ -1,6 +1,7 @@
 import re
 
 _ROW_SELECTOR = "#businessSearchResultsDiv tr[role='row']:has(td[role='gridcell'])"
+_PAGER_LINKS = "#businessSearchResultsDiv > div > ul > li > a.k-link[data-page]"
 _COL_NAME = 0
 _COL_ID = 1
 _COL_TYPE = 2
@@ -33,7 +34,7 @@ def parse_results_count(page) -> int:
 
 def get_total_pages(page) -> int:
     try:
-        links = page.locator("div.k-pager-wrap a.k-link[data-page]")
+        links = page.locator(_PAGER_LINKS)
         values = []
         for i in range(links.count()):
             data_page = links.nth(i).get_attribute("data-page")
@@ -45,7 +46,7 @@ def get_total_pages(page) -> int:
 
 
 def get_next_page_link(page, current_page: int):
-    selector = f"div.k-pager-wrap a.k-link[data-page='{current_page + 1}']"
+    selector = f"#businessSearchResultsDiv > div > ul > li > a.k-link[data-page='{current_page + 1}']"
     locator = page.locator(selector)
     return locator if locator.count() else None
 
