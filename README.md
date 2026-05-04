@@ -23,4 +23,16 @@ Production-grade ETL pipeline composed of two distinct applications that live in
 docker compose up --build seed
 docker compose up --build hydrate
 docker compose up --build
+
+# 1. Build both images (surface Dockerfile errors without starting anything)
+docker compose build
+
+# 2. Start just postgres first and confirm it comes up healthy
+docker compose up postgres
+
+# 3. In a second terminal, start seed alone and watch logs
+docker compose up seed
+
+# 4. Once seed writes some rows, start hydrate
+docker compose up hydrate
 ```
