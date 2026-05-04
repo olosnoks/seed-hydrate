@@ -26,8 +26,9 @@ PRE_FETCH_DELAY_MAX = float(os.getenv("PRE_FETCH_DELAY_MAX") or "5.0")
 PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or "1.5")
 PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or "3.5")
 
-_SEARCH_INPUT = "input#businessNameTextBox"
-_RESULTS_ROWS = "#businessSearchResultsDiv > table > tbody tr[role='row']"
+_SEARCH_INPUT  = "input#businessNameTextBox"
+_SEARCH_BUTTON = "input#businessNameSearchButton"
+_RESULTS_ROWS  = "#businessSearchResultsDiv > table > tbody tr[role='row']"
 PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
 
 
@@ -52,22 +53,6 @@ def _check_blocked(page, prefix: str) -> bool:
     return False
 
 
-def _submit_search(page, prefix: str):
-    """Inject prefix and fire keypress Enter in the main world where jQuery listeners live."""
-    page.main_frame.evaluate(
-        """
-        prefix => {
-            var el = document.querySelector('input#businessNameTextBox');
-            el.value = prefix;
-            el.dispatchEvent(new KeyboardEvent('keypress', {
-                key: 'Enter', keyCode: 13, bubbles: true
-            }));
-        }
-        """,
-        prefix,
-    )
-
-
 def fetch_prefix(prefix: str) -> dict:
     if not TARGET_URL:
         raise RuntimeError("TARGET_URL env var is required")
@@ -81,8 +66,9 @@ def fetch_prefix(prefix: str) -> dict:
         persistent_context=True,
         user_data_dir=PROFILE_DIR,
         geoip=True,
-    ) as context:
-        page = context.new_page()
+    ) as browser:
+        # With persistent_context, use the pre-existing page instead of new_page()
+        page = browser.pages[0] if browser.pages else browser.new_page()
 
         if fresh:
             logger.info("[%s] fresh profile — warming up on %s", prefix, WARMUP_URL)
@@ -101,12 +87,12 @@ def fetch_prefix(prefix: str) -> dict:
             logger.error("[%s] search input not found", prefix)
             return {"prefix": prefix, "status": "no_input", "rows": []}
 
-        logger.info("[%s] submitting search", prefix)
-        _submit_search(page, prefix)
+        logger.info("[%s] filling input and clicking search button", prefix)
+        page.locator(_SEARCH_INPUT).fill(prefix)
+        time.sleep(0.5)
+        page.locator(_SEARCH_BUTTON).click()
 
-        # Results render client-side — just wait a moment then check for rows
-        time.sleep(3)
-
+        # Results are rendered client-side by jQuery — wait for rows
         try:
             page.wait_for_selector(_RESULTS_ROWS, timeout=15000)
         except Exception:
