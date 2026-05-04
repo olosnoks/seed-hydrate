@@ -79,7 +79,7 @@ def _log_page_state(page, prefix: str, label: str) -> None:
     except Exception:
         grid_html = "?"
     logger.info(
-        "[%s] %s \u2014 textbox=%r count_label=%r grid_rows=%s grid_html=%r",
+        "[%s] %s — textbox=%r count_label=%r grid_rows=%s grid_html=%r",
         prefix, label, textbox_val, count_text, row_count, grid_html
     )
 
@@ -112,9 +112,13 @@ def _wait_for_results(page, timeout_ms: int = RESULT_WAIT_TIMEOUT_MS) -> None:
 
 
 def _click_search(page, prefix: str) -> None:
+    # Wait for the search input to exist AND for the page JS to have bound it
+    page.wait_for_selector(_SEARCH_INPUT, state="visible", timeout=15000)
+
+    # Extra wait to ensure Kendo/jQuery binding is complete after networkidle
+    time.sleep(random.uniform(0.5, 1.0))
+
     textbox = page.locator(_SEARCH_INPUT)
-    textbox.wait_for(timeout=15000)
-    time.sleep(random.uniform(0.25, 0.9))
     textbox.click()
     time.sleep(random.uniform(0.1, 0.3))
     textbox.fill("")
@@ -174,26 +178,34 @@ def fetch_prefix(prefix: str) -> dict:
     ) as browser:
         if fresh:
             warmup_page = browser.new_page()
-            logger.info("[%s] fresh profile \u2014 warming up", prefix)
+            logger.info("[%s] fresh profile — warming up", prefix)
             warmup_page.goto(WARMUP_URL, wait_until="domcontentloaded", timeout=20000)
             _human_dwell(warmup_page, prefix)
             warmup_page.close()
 
         page = browser.new_page()
 
-        # Log all console errors
         page.on("console", lambda msg: logger.warning("[CONSOLE][%s] %s", msg.type, msg.text) if msg.type in ("error", "warning") else None)
 
-        # Log all network responses (status + url)
-        page.on("response", lambda resp: logger.info("[NET] %s %s", resp.status, resp.url) if resp.status >= 400 or "Search" in resp.url or "business" in resp.url.lower() else None)
+        def _on_response(resp):
+            url = resp.url
+            status = resp.status
+            if status >= 400 or "Search" in url or "business" in url.lower():
+                try:
+                    body = resp.body()[:500].decode("utf-8", errors="replace")
+                except Exception:
+                    body = ""
+                logger.info("[NET] %s %s body=%r", status, url, body)
+
+        page.on("response", _on_response)
 
         logger.info("[%s] navigating to search page", prefix)
-        page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=30000)
+        # networkidle ensures Kendo grid and jQuery search binding are fully initialized
+        page.goto(TARGET_URL, wait_until="networkidle", timeout=30000)
 
         if _check_blocked(page, prefix):
             return {"prefix": prefix, "status": "blocked", "rows": []}
 
-        time.sleep(random.uniform(1.5, 3.0))
         _click_search(page, prefix)
         _log_page_state(page, prefix, "after click")
         _wait_for_results(page)
@@ -213,7 +225,7 @@ def fetch_prefix(prefix: str) -> dict:
         while True:
             rows = extract_rows_from_current_page(page, prefix, seen_ids)
             all_rows.extend(rows)
-            logger.info("[%s] page %s/%s \u2014 %s rows", prefix, current_page, total_pages, len(rows))
+            logger.info("[%s] page %s/%s — %s rows", prefix, current_page, total_pages, len(rows))
 
             next_link = get_next_page_link(page, current_page)
             if next_link is None:
@@ -224,5 +236,5 @@ def fetch_prefix(prefix: str) -> dict:
             page.wait_for_timeout(random.randint(1200, 2200))
             current_page += 1
 
-        logger.info("[%s] done \u2014 %s rows", prefix, len(all_rows))
+        logger.info("[%s] done — %s rows", prefix, len(all_rows))
         return {"prefix": prefix, "status": "ok", "rows": all_rows, "total": total}
