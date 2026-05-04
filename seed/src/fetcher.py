@@ -7,6 +7,7 @@ from pathlib import Path
 
 from camoufox.sync_api import Camoufox
 
+from .db import upsert_businesses
 from .parser import (
     extract_rows_from_current_page,
     get_next_page_link,
@@ -25,8 +26,8 @@ WARMUP_DWELL_MIN = float(os.getenv("WARMUP_DWELL_MIN") or "4.0")
 WARMUP_DWELL_MAX = float(os.getenv("WARMUP_DWELL_MAX") or "9.0")
 PRE_FETCH_DELAY_MIN = float(os.getenv("PRE_FETCH_DELAY_MIN") or "2.0")
 PRE_FETCH_DELAY_MAX = float(os.getenv("PRE_FETCH_DELAY_MAX") or "5.0")
-PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or "1.5")
-PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or "3.5")
+PAGE_DELAY_MIN = float(os.getenv("INTER_PAGE_DELAY_MIN") or "1.5")
+PAGE_DELAY_MAX = float(os.getenv("INTER_PAGE_DELAY_MAX") or "3.5")
 RESULT_WAIT_TIMEOUT_MS = int(os.getenv("RESULT_WAIT_TIMEOUT_MS") or "20000")
 
 _SEARCH_INPUT = "input#businessNameTextBox"
@@ -109,13 +110,9 @@ def _log_page_state(page, prefix: str, label: str) -> None:
         row_count = page.locator(_GRID_ROW).count()
     except Exception:
         row_count = -1
-    try:
-        grid_html = page.locator(_GRID_DIV).first.inner_html(timeout=500)[:400].strip()
-    except Exception:
-        grid_html = "?"
     logger.info(
-        "[%s] %s \u2014 textbox=%r count_label=%r grid_rows=%s grid_html=%r",
-        prefix, label, textbox_val, count_text, row_count, grid_html
+        "[%s] %s — textbox=%r count_label=%r grid_rows=%s",
+        prefix, label, textbox_val, count_text, row_count
     )
 
 
@@ -129,7 +126,6 @@ def _log_akamai_cookies(page, label: str) -> None:
 
 
 def _wait_for_results(page, timeout_ms: int = RESULT_WAIT_TIMEOUT_MS) -> None:
-    """Poll for 'Result(s) Count:' text -- same strategy as the working ETL."""
     deadline = time.monotonic() + timeout_ms / 1000
     while time.monotonic() < deadline:
         try:
@@ -144,7 +140,6 @@ def _wait_for_results(page, timeout_ms: int = RESULT_WAIT_TIMEOUT_MS) -> None:
                     return
         except Exception:
             pass
-        # also accept grid rows or no-results text as fallback
         try:
             if page.locator(_GRID_ROW).count() > 0:
                 logger.info("[WAIT] grid rows detected")
@@ -170,19 +165,15 @@ def _click_search(page, prefix: str) -> None:
     time.sleep(random.uniform(0.1, 0.3))
     textbox.fill("")
     time.sleep(random.uniform(0.1, 0.3))
-
     for ch in prefix:
         textbox.type(ch, delay=random.randint(80, 180))
     logger.info("[%s] typed prefix", prefix)
-
     try:
         page.locator("label:has-text('Starting With')").click(timeout=2000)
         logger.info("[%s] selected Starting With", prefix)
     except Exception:
         logger.warning("[%s] could not click Starting With label", prefix)
-
     time.sleep(random.uniform(0.4, 1.2))
-
     clicked = False
     for selector in ["input[value='Search']", "button:has-text('Search')", "text=Search"]:
         try:
@@ -195,7 +186,6 @@ def _click_search(page, prefix: str) -> None:
             break
         except Exception:
             continue
-
     if not clicked:
         try:
             textbox.press("Enter")
@@ -203,7 +193,6 @@ def _click_search(page, prefix: str) -> None:
             clicked = True
         except Exception:
             pass
-
     if not clicked:
         page.evaluate(
             """() => {
@@ -239,7 +228,7 @@ def fetch_prefix(prefix: str) -> dict:
                     warmup_page.add_init_script(preload)
                 except Exception as exc:
                     logger.warning("[PRELOAD] warmup inject failed: %r", exc)
-            logger.info("[%s] fresh profile \u2014 warming up at %s", prefix, WARMUP_URL)
+            logger.info("[%s] fresh profile — warming up at %s", prefix, WARMUP_URL)
             warmup_page.goto(WARMUP_URL, wait_until="domcontentloaded", timeout=20000)
             _human_dwell(warmup_page, "warmup")
             warmup_page.close()
@@ -255,24 +244,22 @@ def fetch_prefix(prefix: str) -> dict:
 
         page.on("console", lambda msg: logger.warning("[CONSOLE][%s] %s", msg.type, msg.text) if msg.type in ("error", "warning") else None)
 
+        # Only log non-200 responses and the search endpoint — no body dumping
         def _on_response(resp):
-            url = resp.url
             status = resp.status
-            if status >= 400 or "Search" in url or "business" in url.lower():
-                try:
-                    body = resp.body()[:300].decode("utf-8", errors="replace")
-                except Exception:
-                    body = ""
-                logger.info("[NET] %s %s body=%r", status, url, body)
+            url = resp.url
+            if status >= 400:
+                logger.warning("[NET] %s %s", status, url)
+            elif "BusinessNameSearch" in url:
+                logger.info("[NET] %s %s", status, url)
 
         page.on("response", _on_response)
 
         logger.info("[%s] navigating to search page", prefix)
-        # domcontentloaded matches the working ETL -- networkidle is not needed
         page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=30000)
 
         if _check_blocked(page, prefix):
-            return {"prefix": prefix, "status": "blocked", "rows": []}
+            return {"prefix": prefix, "status": "blocked", "total": 0}
 
         _log_akamai_cookies(page, "after-load")
         time.sleep(random.uniform(1.5, 3.0))
@@ -284,20 +271,24 @@ def fetch_prefix(prefix: str) -> dict:
         _log_page_state(page, prefix, "after wait")
 
         if _check_blocked(page, prefix):
-            return {"prefix": prefix, "status": "blocked", "rows": []}
+            return {"prefix": prefix, "status": "blocked", "total": 0}
 
         total = parse_results_count(page)
         total_pages = get_total_pages(page)
         logger.info("[%s] total=%s pages=%s", prefix, total, total_pages)
 
         seen_ids: set[int] = set()
-        all_rows = []
+        total_upserted = 0
         current_page = 1
 
         while True:
             rows = extract_rows_from_current_page(page, prefix, seen_ids)
-            all_rows.extend(rows)
-            logger.info("[%s] page %s/%s \u2014 %s rows", prefix, current_page, total_pages, len(rows))
+            if rows:
+                upsert_businesses(rows)
+                total_upserted += len(rows)
+                logger.info("[%s] page %s/%s — upserted %s rows (running total: %s)", prefix, current_page, total_pages, len(rows), total_upserted)
+            else:
+                logger.info("[%s] page %s/%s — 0 rows", prefix, current_page, total_pages)
 
             next_link = get_next_page_link(page, current_page)
             if next_link is None:
@@ -308,5 +299,5 @@ def fetch_prefix(prefix: str) -> dict:
             page.wait_for_timeout(random.randint(1200, 2200))
             current_page += 1
 
-        logger.info("[%s] done \u2014 %s rows", prefix, len(all_rows))
-        return {"prefix": prefix, "status": "ok", "rows": all_rows, "total": total}
+        logger.info("[%s] done — %s rows upserted to postgres", prefix, total_upserted)
+        return {"prefix": prefix, "status": "ok", "total": total, "total_upserted": total_upserted}
