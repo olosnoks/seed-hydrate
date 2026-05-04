@@ -31,6 +31,15 @@ _SEARCH_BUTTON = "input#businessNameSearchButton"
 _RESULTS_ROWS = "#businessSearchResultsDiv > table > tbody tr[role='row']"
 PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
 
+_SUBMIT_JS = """
+    var el = document.querySelector('input#businessNameTextBox');
+    el.value = arguments[0];
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new KeyboardEvent('keypress', {
+        key: 'Enter', keyCode: 13, bubbles: true
+    }));
+"""
+
 
 def _is_fresh_profile(profile_dir: str) -> bool:
     return not os.path.exists(profile_dir) or not os.listdir(profile_dir)
@@ -51,6 +60,11 @@ def _check_blocked(page, prefix: str) -> bool:
         logger.warning("[%s] Akamai block detected at %s", prefix, page.url)
         return True
     return False
+
+
+def _submit_search(page, prefix: str):
+    """Run submit JS in the main world so jQuery/Kendo event listeners are reachable."""
+    page.main_frame.evaluate("(prefix) => { " + _SUBMIT_JS.replace('arguments[0]', 'prefix') + " }", prefix)
 
 
 def fetch_prefix(prefix: str) -> dict:
@@ -86,11 +100,8 @@ def fetch_prefix(prefix: str) -> dict:
             logger.error("[%s] search input not found", prefix)
             return {"prefix": prefix, "status": "no_input", "rows": []}
 
-        logger.info("[%s] filling input and clicking search button", prefix)
-        page.locator(_SEARCH_INPUT).click()
-        page.locator(_SEARCH_INPUT).fill(prefix)
-        time.sleep(random.uniform(0.3, 0.7))
-        page.locator(_SEARCH_BUTTON).click()
+        logger.info("[%s] submitting search", prefix)
+        _submit_search(page, prefix)
 
         # Wait for AJAX to complete then look for rows
         page.wait_for_load_state("networkidle", timeout=20000)
