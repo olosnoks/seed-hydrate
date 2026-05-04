@@ -27,18 +27,8 @@ PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or "1.5")
 PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or "3.5")
 
 _SEARCH_INPUT = "input#businessNameTextBox"
-_RESULTS_ROWS = "#businessSearchResultsDiv tbody tr[role='row']"
+_RESULTS_ROWS = "#businessSearchResultsDiv > table > tbody tr[role='row']"
 PROFILE_DIR = os.path.join(SESSION_DIR, "session_1")
-
-# JS: wait until the Kendo grid widget is bound to the results div
-_KENDO_READY = """
-    () => {
-        try {
-            return typeof jQuery !== 'undefined' &&
-                   jQuery('#businessSearchResultsDiv').data('kendoGrid') !== undefined;
-        } catch(e) { return false; }
-    }
-"""
 
 
 def _is_fresh_profile(profile_dir: str) -> bool:
@@ -103,17 +93,16 @@ def fetch_prefix(prefix: str) -> dict:
         if _check_blocked(page, prefix):
             return {"prefix": prefix, "status": "blocked", "rows": []}
 
-        # Wait for Kendo grid widget to be fully bound
-        logger.info("[%s] waiting for Kendo grid widget", prefix)
         try:
-            page.wait_for_function(_KENDO_READY, timeout=20000)
+            page.wait_for_selector(_SEARCH_INPUT, timeout=15000)
         except Exception:
-            logger.warning("[%s] Kendo grid not detected, proceeding anyway", prefix)
+            logger.error("[%s] search input not found", prefix)
+            return {"prefix": prefix, "status": "no_input", "rows": []}
 
         logger.info("[%s] submitting search", prefix)
         _submit_search(page, prefix)
 
-        # Wait for Kendo AJAX to complete
+        # Wait for AJAX to complete then look for rows
         page.wait_for_load_state("networkidle", timeout=20000)
 
         try:
