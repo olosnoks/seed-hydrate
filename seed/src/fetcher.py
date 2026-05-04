@@ -75,12 +75,12 @@ def _log_page_state(page, prefix: str, label: str) -> None:
     except Exception:
         row_count = -1
     try:
-        grid_text = page.locator(_GRID_DIV).first.inner_text(timeout=500)[:200].strip()
+        grid_html = page.locator(_GRID_DIV).first.inner_html(timeout=500)[:400].strip()
     except Exception:
-        grid_text = "?"
+        grid_html = "?"
     logger.info(
-        "[%s] %s — textbox=%r count_label=%r grid_rows=%s grid_preview=%r",
-        prefix, label, textbox_val, count_text, row_count, grid_text
+        "[%s] %s \u2014 textbox=%r count_label=%r grid_rows=%s grid_html=%r",
+        prefix, label, textbox_val, count_text, row_count, grid_html
     )
 
 
@@ -108,7 +108,7 @@ def _wait_for_results(page, timeout_ms: int = RESULT_WAIT_TIMEOUT_MS) -> None:
         except Exception:
             pass
         time.sleep(0.3)
-    logger.warning("[WAIT] timed out after %sms — dumping page state", timeout_ms)
+    logger.warning("[WAIT] timed out after %sms", timeout_ms)
 
 
 def _click_search(page, prefix: str) -> None:
@@ -123,7 +123,6 @@ def _click_search(page, prefix: str) -> None:
         textbox.type(ch, delay=random.randint(80, 180))
     logger.info("[%s] typed prefix", prefix)
 
-    # Select 'Starting With' search type
     try:
         page.locator("label:has-text('Starting With')").click(timeout=2000)
         logger.info("[%s] selected Starting With", prefix)
@@ -148,19 +147,15 @@ def _click_search(page, prefix: str) -> None:
         try:
             textbox.press("Enter")
             logger.info("[%s] submitted via Enter", prefix)
-            clicked = True
         except Exception:
-            pass
-
-    if not clicked:
-        page.evaluate(
-            """() => {
-                const el = [...document.querySelectorAll('input,button')]
-                    .find(x => (x.value || x.innerText || '').trim() === 'Search');
-                if (el) el.click();
-            }"""
-        )
-        logger.info("[%s] submitted via JS click fallback", prefix)
+            page.evaluate(
+                """() => {
+                    const el = [...document.querySelectorAll('input,button')]
+                        .find(x => (x.value || x.innerText || '').trim() === 'Search');
+                    if (el) el.click();
+                }"""
+            )
+            logger.info("[%s] submitted via JS click fallback", prefix)
 
 
 def fetch_prefix(prefix: str) -> dict:
@@ -179,12 +174,19 @@ def fetch_prefix(prefix: str) -> dict:
     ) as browser:
         if fresh:
             warmup_page = browser.new_page()
-            logger.info("[%s] fresh profile — warming up", prefix)
+            logger.info("[%s] fresh profile \u2014 warming up", prefix)
             warmup_page.goto(WARMUP_URL, wait_until="domcontentloaded", timeout=20000)
             _human_dwell(warmup_page, prefix)
             warmup_page.close()
 
         page = browser.new_page()
+
+        # Log all console errors
+        page.on("console", lambda msg: logger.warning("[CONSOLE][%s] %s", msg.type, msg.text) if msg.type in ("error", "warning") else None)
+
+        # Log all network responses (status + url)
+        page.on("response", lambda resp: logger.info("[NET] %s %s", resp.status, resp.url) if resp.status >= 400 or "Search" in resp.url or "business" in resp.url.lower() else None)
+
         logger.info("[%s] navigating to search page", prefix)
         page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=30000)
 
@@ -211,7 +213,7 @@ def fetch_prefix(prefix: str) -> dict:
         while True:
             rows = extract_rows_from_current_page(page, prefix, seen_ids)
             all_rows.extend(rows)
-            logger.info("[%s] page %s/%s — %s rows", prefix, current_page, total_pages, len(rows))
+            logger.info("[%s] page %s/%s \u2014 %s rows", prefix, current_page, total_pages, len(rows))
 
             next_link = get_next_page_link(page, current_page)
             if next_link is None:
@@ -222,5 +224,5 @@ def fetch_prefix(prefix: str) -> dict:
             page.wait_for_timeout(random.randint(1200, 2200))
             current_page += 1
 
-        logger.info("[%s] done — %s rows", prefix, len(all_rows))
+        logger.info("[%s] done \u2014 %s rows", prefix, len(all_rows))
         return {"prefix": prefix, "status": "ok", "rows": all_rows, "total": total}
