@@ -25,9 +25,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 WORKERS = int(os.getenv("WORKERS", "1"))
-# Default stagger raised to 8s so workers don't all slam the site at once.
-# Each worker warmup + navigate = ~6-10s, so 8s keeps them from overlapping.
-WORKER_STAGGER = float(os.getenv("WORKER_STAGGER", "8.0"))
+WORKER_STAGGER = float(os.getenv("WORKER_STAGGER", "3.0"))
 
 
 def _worker(worker_id: int):
