@@ -32,6 +32,10 @@ PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or os.getenv("INTER_PAGE_DELA
 PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or os.getenv("INTER_PAGE_DELAY_MAX") or "3.5")
 RESULT_WAIT_TIMEOUT_MS = int(os.getenv("RESULT_WAIT_TIMEOUT_MS") or "20000")
 ALWAYS_WARMUP = os.getenv("ALWAYS_WARMUP", "true").lower() == "true"
+# Extra random pause after warmup before navigating to the search page.
+# Spreads workers out so they don't all hit the target URL in a synchronized wave.
+POST_WARMUP_JITTER_MIN = float(os.getenv("POST_WARMUP_JITTER_MIN") or "3.0")
+POST_WARMUP_JITTER_MAX = float(os.getenv("POST_WARMUP_JITTER_MAX") or "8.0")
 
 _SEARCH_INPUT = "input#businessNameTextBox"
 _GRID_ROW     = "#businessSearchResultsDiv tr[role='row']:has(td[role='gridcell'])"
@@ -245,7 +249,11 @@ def fetch_prefix(prefix: str, worker_id: int = 1) -> dict:
             _human_dwell(warmup_page, "warmup")
             _log_akamai_cookies(warmup_page, "after-warmup")
             warmup_page.close()
-            time.sleep(random.uniform(1.0, 2.5))
+            # Jitter pause after warmup so workers don't all arrive at the
+            # search page in a synchronized wave that triggers Akamai rate limits.
+            jitter = random.uniform(POST_WARMUP_JITTER_MIN, POST_WARMUP_JITTER_MAX)
+            logger.info("[W%s][%s] post-warmup jitter %.1fs", worker_id, prefix, jitter)
+            time.sleep(jitter)
 
         page = browser.new_page()
 
@@ -255,7 +263,7 @@ def fetch_prefix(prefix: str, worker_id: int = 1) -> dict:
             except Exception as exc:
                 logger.warning("[PRELOAD] inject failed: %r", exc)
 
-        # Only log browser errors, suppress noisy warnings (WebGL, Quirks Mode, etc.)
+        # Only log browser errors, suppress noisy warnings
         page.on("console", lambda msg: logger.warning("[CONSOLE][%s] %s", msg.type, msg.text) if msg.type == "error" else None)
 
         def _on_response(resp):
@@ -290,7 +298,6 @@ def fetch_prefix(prefix: str, worker_id: int = 1) -> dict:
         total_pages = get_total_pages(page)
         logger.info("[W%s][%s] total=%s pages=%s", worker_id, prefix, total, total_pages)
 
-        # Check BEFORE scraping -- if at the site cap, branch into sub-prefixes
         if total >= RESULT_LIMIT:
             logger.info("[W%s][%s] total %s >= RESULT_LIMIT %s — needs branch", worker_id, prefix, total, RESULT_LIMIT)
             return {"prefix": prefix, "status": "needs_branch", "total": total}

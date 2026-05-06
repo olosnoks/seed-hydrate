@@ -8,6 +8,7 @@ from .fetcher import fetch_prefix
 from .state import (
     init_progress,
     backfill_integer_roots,
+    rescue_blocked_integer_roots,
     pop_prefix,
     mark_done,
     mark_failed,
@@ -24,7 +25,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 WORKERS = int(os.getenv("WORKERS", "1"))
-WORKER_STAGGER = float(os.getenv("WORKER_STAGGER", "3.0"))
+# Default stagger raised to 8s so workers don't all slam the site at once.
+# Each worker warmup + navigate = ~6-10s, so 8s keeps them from overlapping.
+WORKER_STAGGER = float(os.getenv("WORKER_STAGGER", "8.0"))
 
 
 def _worker(worker_id: int):
@@ -83,6 +86,10 @@ def main():
         logger.info("[MAIN] backfilled %s integer root(s) into queue: %s", len(added), added)
     else:
         logger.info("[MAIN] integer roots already present — no backfill needed")
+
+    rescued = rescue_blocked_integer_roots()
+    if rescued:
+        logger.info("[MAIN] rescued %s blocked integer root(s) back to queue: %s", len(rescued), rescued)
 
     if WORKERS <= 1:
         _worker(1)
