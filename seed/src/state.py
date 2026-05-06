@@ -113,6 +113,28 @@ def backfill_integer_roots() -> list[str]:
         return missing
 
 
+def rescue_blocked_integer_roots() -> list[str]:
+    """
+    Move blocked integer roots back to the front of the queue so they can be
+    retried on the next startup. Keeps non-integer blocked prefixes untouched.
+    Returns the list of rescued integer roots.
+    """
+    with _LOCK:
+        state = _read_state()
+        blocked = state.get("blocked", [])
+        rescued = [p for p in blocked if p.isdigit()]
+        if not rescued:
+            return []
+
+        state["blocked"] = [p for p in blocked if not p.isdigit()]
+
+        existing_queue = state.get("queue", [])
+        deduped_rescued = [p for p in rescued if p not in existing_queue]
+        state["queue"] = deduped_rescued + existing_queue
+        _atomic_write(state)
+        return deduped_rescued
+
+
 def snapshot() -> dict:
     with _LOCK:
         return _read_state()
