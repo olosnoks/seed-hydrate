@@ -31,6 +31,7 @@ PRE_FETCH_DELAY_MAX = float(os.getenv("PRE_FETCH_DELAY_MAX") or "5.0")
 PAGE_DELAY_MIN = float(os.getenv("PAGE_DELAY_MIN") or os.getenv("INTER_PAGE_DELAY_MIN") or "1.5")
 PAGE_DELAY_MAX = float(os.getenv("PAGE_DELAY_MAX") or os.getenv("INTER_PAGE_DELAY_MAX") or "3.5")
 RESULT_WAIT_TIMEOUT_MS = int(os.getenv("RESULT_WAIT_TIMEOUT_MS") or "20000")
+ALWAYS_WARMUP = os.getenv("ALWAYS_WARMUP", "true").lower() == "true"
 
 _SEARCH_INPUT = "input#businessNameTextBox"
 _GRID_ROW     = "#businessSearchResultsDiv tr[role='row']:has(td[role='gridcell'])"
@@ -226,17 +227,25 @@ def fetch_prefix(prefix: str, worker_id: int = 1) -> dict:
     ) as browser:
         preload = _get_preload_js()
 
-        if fresh:
+        if ALWAYS_WARMUP or fresh:
             warmup_page = browser.new_page()
             if preload:
                 try:
                     warmup_page.add_init_script(preload)
                 except Exception as exc:
                     logger.warning("[PRELOAD] warmup inject failed: %r", exc)
-            logger.info("[W%s][%s] fresh profile — warming up at %s", worker_id, prefix, WARMUP_URL)
+            logger.info(
+                "[W%s][%s] %s profile — warming up at %s",
+                worker_id,
+                prefix,
+                "fresh" if fresh else "existing",
+                WARMUP_URL,
+            )
             warmup_page.goto(WARMUP_URL, wait_until="domcontentloaded", timeout=20000)
             _human_dwell(warmup_page, "warmup")
+            _log_akamai_cookies(warmup_page, "after-warmup")
             warmup_page.close()
+            time.sleep(random.uniform(1.0, 2.5))
 
         page = browser.new_page()
 
