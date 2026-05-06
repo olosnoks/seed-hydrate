@@ -12,6 +12,7 @@ _LOCK = threading.Lock()
 # Character sets used for prefix generation and branching
 ALPHA = list(string.ascii_uppercase)
 DIGITS = list(string.digits)  # "0" through "9"
+ALPHANUM = DIGITS + ALPHA      # "0"-"9" then "A"-"Z"
 
 
 def _alpha_roots() -> list[str]:
@@ -20,8 +21,16 @@ def _alpha_roots() -> list[str]:
 
 
 def _integer_roots() -> list[str]:
-    """Single-digit roots 0-9 for number-leading business names."""
-    return DIGITS[:]
+    """
+    Two-character roots for number-leading business names: 00-09, 0A-0Z,
+    10-19, 1A-1Z, ... 90-99, 9A-9Z.  Single-digit roots trigger Akamai WAF.
+    """
+    return [d + c for d in DIGITS for c in ALPHANUM]
+
+
+def _is_integer_root(prefix: str) -> bool:
+    """True for any prefix whose first character is a digit."""
+    return bool(prefix) and prefix[0].isdigit()
 
 
 def _all_roots() -> list[str]:
@@ -32,11 +41,11 @@ def _all_roots() -> list[str]:
 def child_charset(prefix: str) -> list[str]:
     """
     Return the character set to use when branching a prefix.
-    - Numeric-leading prefixes branch into digits only (e.g. "7" -> "70"-"79").
+    - Numeric-leading prefixes branch into full alphanumeric set.
     - Alpha-leading prefixes branch into uppercase letters as before.
     """
-    if prefix and prefix[0].isdigit():
-        return DIGITS
+    if _is_integer_root(prefix):
+        return ALPHANUM
     return ALPHA
 
 
@@ -75,7 +84,7 @@ def _atomic_write(data: dict) -> None:
         finally:
             if os.path.exists(tmp_name):
                 try:
-                    os.remove(tmp_name)
+                    os.remove(tmp_name):
                 except OSError:
                     pass
     raise RuntimeError("failed to persist progress file")
@@ -122,11 +131,11 @@ def rescue_blocked_integer_roots() -> list[str]:
     with _LOCK:
         state = _read_state()
         blocked = state.get("blocked", [])
-        rescued = [p for p in blocked if p.isdigit()]
+        rescued = [p for p in blocked if _is_integer_root(p)]
         if not rescued:
             return []
 
-        state["blocked"] = [p for p in blocked if not p.isdigit()]
+        state["blocked"] = [p for p in blocked if not _is_integer_root(p)]
 
         existing_queue = state.get("queue", [])
         deduped_rescued = [p for p in rescued if p not in existing_queue]
@@ -191,8 +200,8 @@ def branch_prefix(prefix: str) -> list[str]:
     """
     Replace *prefix* in the queue with its children.
     Children are derived using child_charset() so that:
-      - numeric-leading prefixes expand with digits  (7 -> 70..79)
-      - alpha-leading prefixes expand with letters   (AA -> AAA..AAZ)
+      - numeric-leading prefixes expand with full alphanumeric set (7A -> 7A0..7AZ)
+      - alpha-leading prefixes expand with letters               (AA -> AAA..AAZ)
     """
     with _LOCK:
         state = _read_state()
