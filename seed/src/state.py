@@ -9,11 +9,40 @@ from pathlib import Path
 PROGRESS_FILE = Path(os.getenv("PROGRESS_FILE", "/app/data/progress.json"))
 _LOCK = threading.Lock()
 
+# Character sets used for prefix generation and branching
+ALPHA = list(string.ascii_uppercase)
+DIGITS = list(string.digits)  # "0" through "9"
 
-def _default_state():
-    prefixes = [a + b for a in string.ascii_uppercase for b in string.ascii_uppercase]
+
+def _alpha_roots() -> list[str]:
+    """Original AA-ZZ roots for letter-leading business names."""
+    return [a + b for a in ALPHA for b in ALPHA]
+
+
+def _integer_roots() -> list[str]:
+    """Single-digit roots 0-9 for number-leading business names."""
+    return DIGITS[:]
+
+
+def _all_roots() -> list[str]:
+    """Integer roots first, then alpha roots."""
+    return _integer_roots() + _alpha_roots()
+
+
+def child_charset(prefix: str) -> list[str]:
+    """
+    Return the character set to use when branching a prefix.
+    - Numeric-leading prefixes branch into digits only (e.g. "7" -> "70"-"79").
+    - Alpha-leading prefixes branch into uppercase letters as before.
+    """
+    if prefix and prefix[0].isdigit():
+        return DIGITS
+    return ALPHA
+
+
+def _default_state() -> dict:
     return {
-        "queue": prefixes,
+        "queue": _all_roots(),
         "done": [],
         "failed": [],
         "blocked": [],
@@ -21,17 +50,19 @@ def _default_state():
     }
 
 
-def _read_state():
+def _read_state() -> dict:
     if not PROGRESS_FILE.exists():
         return _default_state()
     with PROGRESS_FILE.open("r", encoding="utf-8") as fh:
         return json.load(fh)
 
 
-def _atomic_write(data):
+def _atomic_write(data: dict) -> None:
     PROGRESS_FILE.parent.mkdir(parents=True, exist_ok=True)
     for _ in range(5):
-        fd, tmp_name = tempfile.mkstemp(dir=str(PROGRESS_FILE.parent), prefix=".tmp-progress-", text=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(PROGRESS_FILE.parent), prefix=".tmp-progress-", text=True
+        )
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(data, fh, indent=2)
@@ -50,7 +81,7 @@ def _atomic_write(data):
     raise RuntimeError("failed to persist progress file")
 
 
-def init_progress():
+def init_progress() -> dict:
     with _LOCK:
         state = _read_state()
         if not state.get("queue") and not state.get("done"):
@@ -59,12 +90,35 @@ def init_progress():
         return state
 
 
-def snapshot():
+def backfill_integer_roots() -> list[str]:
+    """
+    One-time migration: prepend any integer roots that are not already
+    present anywhere in the current state (queue / done / failed / blocked).
+    Safe to call on an existing progress.json — it is a no-op when all
+    integer roots are already tracked.
+    Returns the list of roots that were actually added.
+    """
+    with _LOCK:
+        state = _read_state()
+        seen = (
+            set(state.get("queue", []))
+            | set(state.get("done", []))
+            | set(state.get("failed", []))
+            | set(state.get("blocked", []))
+        )
+        missing = [r for r in _integer_roots() if r not in seen]
+        if missing:
+            state["queue"] = missing + state.get("queue", [])
+            _atomic_write(state)
+        return missing
+
+
+def snapshot() -> dict:
     with _LOCK:
         return _read_state()
 
 
-def pop_prefix():
+def pop_prefix() -> str | None:
     with _LOCK:
         state = _read_state()
         queue = state.get("queue", [])
@@ -75,28 +129,33 @@ def pop_prefix():
         return prefix
 
 
-def requeue_prefix(prefix: str):
+def requeue_prefix(prefix: str) -> None:
     with _LOCK:
         state = _read_state()
         queue = state.setdefault("queue", [])
-        if prefix not in queue and prefix not in state.get("done", []) and prefix not in state.get("failed", []) and prefix not in state.get("blocked", []):
+        if (
+            prefix not in queue
+            and prefix not in state.get("done", [])
+            and prefix not in state.get("failed", [])
+            and prefix not in state.get("blocked", [])
+        ):
             queue.insert(0, prefix)
             _atomic_write(state)
 
 
-def mark_done(prefix: str):
+def mark_done(prefix: str) -> None:
     _mark(prefix, "done")
 
 
-def mark_failed(prefix: str):
+def mark_failed(prefix: str) -> None:
     _mark(prefix, "failed")
 
 
-def mark_blocked(prefix: str):
+def mark_blocked(prefix: str) -> None:
     _mark(prefix, "blocked")
 
 
-def _mark(prefix: str, bucket: str):
+def _mark(prefix: str, bucket: str) -> None:
     with _LOCK:
         state = _read_state()
         if prefix in state.get("queue", []):
@@ -106,19 +165,34 @@ def _mark(prefix: str, bucket: str):
         _atomic_write(state)
 
 
-def branch_prefix(prefix: str):
+def branch_prefix(prefix: str) -> list[str]:
+    """
+    Replace *prefix* in the queue with its children.
+    Children are derived using child_charset() so that:
+      - numeric-leading prefixes expand with digits  (7 -> 70..79)
+      - alpha-leading prefixes expand with letters   (AA -> AAA..AAZ)
+    """
     with _LOCK:
         state = _read_state()
         if prefix in state.get("queue", []):
             state["queue"].remove(prefix)
-        seen = set(state.get("queue", [])) | set(state.get("done", [])) | set(state.get("failed", [])) | set(state.get("blocked", []))
-        children = [prefix + ch for ch in string.ascii_uppercase if prefix + ch not in seen]
+        seen = (
+            set(state.get("queue", []))
+            | set(state.get("done", []))
+            | set(state.get("failed", []))
+            | set(state.get("blocked", []))
+        )
+        children = [
+            prefix + ch
+            for ch in child_charset(prefix)
+            if prefix + ch not in seen
+        ]
         state["queue"] = children + state.get("queue", [])
         _atomic_write(state)
         return children
 
 
-def increment_records(n: int):
+def increment_records(n: int) -> None:
     with _LOCK:
         state = _read_state()
         state["total_records"] = int(state.get("total_records", 0)) + int(n)
