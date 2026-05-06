@@ -7,6 +7,7 @@ from .db import init_db
 from .fetcher import fetch_prefix
 from .state import (
     init_progress,
+    backfill_integer_roots,
     pop_prefix,
     mark_done,
     mark_failed,
@@ -76,6 +77,12 @@ def _worker(worker_id: int):
 def main():
     init_db()
     init_progress()
+
+    added = backfill_integer_roots()
+    if added:
+        logger.info("[MAIN] backfilled %s integer root(s) into queue: %s", len(added), added)
+    else:
+        logger.info("[MAIN] integer roots already present — no backfill needed")
 
     if WORKERS <= 1:
         _worker(1)
