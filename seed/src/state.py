@@ -84,7 +84,7 @@ def _atomic_write(data: dict) -> None:
         finally:
             if os.path.exists(tmp_name):
                 try:
-                    os.remove(tmp_name):
+                    os.remove(tmp_name)
                 except OSError:
                     pass
     raise RuntimeError("failed to persist progress file")
